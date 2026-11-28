@@ -576,6 +576,7 @@ static bool TargetSupportsOneShot(HWND top);   // defined with the rewrite paths
 static bool TargetSupportsPolish(HWND top);    // one-shot replace OR a guarded retype
 static bool FocusedUiaTextSelectable(HWND target);   // defined with the rewrite paths
 static wchar_t ReadCharBeforeCaret(HWND target);   // defined with the read-back helpers
+static bool ClosingPeriodOwed(HWND target, wchar_t remembered);  // asks the page, not the queue
 struct ModeProbeCtx { HWND target; unsigned long long gen; };
 static DWORD WINAPI ModeProbeThread(LPVOID p); // decides it away from the microphone
 static std::atomic<unsigned long long> g_sessionGen{ 0 };  // probe results belong to one session
@@ -1710,6 +1711,16 @@ static DWORD WINAPI EngineThread(LPVOID)
             for (ULONGLONG pw = GetTickCount64() + 1500; g_probePending && GetTickCount64() < pw; )
                 Sleep(20);
             if (g_probePending) Log(L"WARN", L"polish: capability probe still running at stop; assuming speech mode");
+            // "No rewrite route" describes what held UIA focus the instant the key went
+            // down, and that focus is often still travelling - a chat box that has not
+            // taken focus yet answers "no route", and the session silently loses polish
+            // it is perfectly capable of receiving (measured live: the same VS Code box
+            // rewrote minutes earlier). Dictation has stopped now, so the microphone can
+            // no longer be the loser, and the settled focus gets one honest second look.
+            if (g_polishEnabled && !g_sessionPolish && TargetSupportsPolish(g.target)) {
+                g_sessionPolish = true;
+                Log(L"INFO", L"polish mode: punctuation model (capability re-checked once the mic closed)");
+            }
             // A stop that beat the probe armed the drain with the provisional
             // answer; re-read the verdict now that the wait is over, so a
             // supported target never loses its rewrite to a stopwatch.
@@ -1717,7 +1728,7 @@ static DWORD WINAPI EngineThread(LPVOID)
             if (!g_sessionPolish && g_uttStarted) {
                 wchar_t last = 0;
                 { std::lock_guard<std::mutex> il(g_injectMu); last = g_lastInjected; }
-                if (iswalnum(last)) {
+                if (ClosingPeriodOwed(g.target, last)) {
                     QueueInject(L".", false);
                     Log(L"INFO", L"session end: closing period added");
                     ULONGLONG pl = GetTickCount64() + 800;
@@ -3054,15 +3065,23 @@ static std::wstring ReadTargetText(HWND target)
 {
     IUIAutomation* uia = UiaSingleton();
     if (uia) {
-        // 1. whatever holds focus, if it is an input
+        // 1. whatever holds focus, if it is a text surface: an Edit, the ComboBox a
+        //    chat box presents as, or a Document. Word's body is a Document, and the
+        //    tree search below cannot be the first choice there - Word's ribbon
+        //    carries a writable Edit holding the font name, which wins the Edit sweep
+        //    and made the harness report "Aptos (Body)" as the dictated text.
         IUIAutomationElement* el = nullptr;
         if (SUCCEEDED(uia->GetFocusedElement(&el)) && el) {
             CONTROLTYPEID ct = 0;
             el->get_CurrentControlType(&ct);
-            if (ct == UIA_EditControlTypeId) {
+            if (ct == UIA_EditControlTypeId || ct == UIA_ComboBoxControlTypeId ||
+                ct == UIA_DocumentControlTypeId) {
                 std::wstring t = ReadElementText(el);
                 el->Release();
-                if (!t.empty()) return t;
+                // Same rejection as the tree sweep: a Chromium frame's "text" can be
+                // the page URL (VS Code's workbench document answers with a
+                // vscode-file:// path), and that is never what was dictated.
+                if (!t.empty() && t.find(L"://") == std::wstring::npos) return t;
             } else {
                 el->Release();
             }
@@ -3201,6 +3220,18 @@ static wchar_t ReadCharBeforeCaret(HWND target)
     for (size_t i = text.size(); i > 0; --i)
         if (!iswspace(text[i - 1])) return text[i - 1];
     return 0;
+}
+
+// Is this sentence still owed its closing period? Ask the page. The remembered last
+// injected character describes the queue, not the document: when the speech model did
+// emit its final period, that period sits in front of the caret while the memory still
+// holds a word letter, and typing the period anyway put two full stops at the end of a
+// live Teams draft. A 0 from the page means "it cannot tell me", and then the memory
+// decides exactly as it did before.
+static bool ClosingPeriodOwed(HWND target, wchar_t remembered)
+{
+    const wchar_t live = ReadCharBeforeCaret(target);
+    return iswalnum(live ? live : remembered) != 0;
 }
 
 // Bring a window to the foreground from a background process. Windows refuses SetForegroundWindow
@@ -3345,18 +3376,49 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
                 }
                 bool matched = false;
                 std::wstring kept = raw, lastSeen;
+                // Chromium's caret range can lag the text the surface has already accepted:
+                // the first answer may still describe the position from before the last chunk
+                // arrived, which shifts the span behind the caret by exactly that much
+                // (measured in the VS Code chat box: want "The quick…" got "he quick…").
+                // Ask the surface again - for the caret, not only for the span - and accept
+                // nothing until a candidate matches character for character.
+                for (int round = 0; round < 5 && !matched; ++round) {
+                    if (round) {
+                        caret->Release(); caret = nullptr;
+                        Sleep(120);
+                        IUIAutomationTextRangeArray* sa = nullptr;
+                        if (SUCCEEDED(tp->GetSelection(&sa)) && sa) {
+                            int cn = 0; sa->get_Length(&cn);
+                            if (cn > 0) sa->GetElement(0, &caret);
+                            sa->Release();
+                        }
+                        if (!caret) break;
+                    }
                 for (int ci = 0; ci < ncand && !matched; ++ci) {
-                    if (span) { span->Release(); span = nullptr; }
-                    if (FAILED(caret->Clone(&span)) || !span) break;
-                    kept = cands[ci];
-                    int moved = 0;
-                    span->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character,
-                                             -(int)kept.size(), &moved);
-                    BSTR b = nullptr;
-                    std::wstring seen;
-                    if (SUCCEEDED(span->GetText(-1, &b))) { if (b) { seen = b; SysFreeString(b); } }
-                    matched = (seen == kept);
-                    lastSeen = seen;
+                    // The caret can trail what this session dictated by a character the
+                    // surface added after it - a period the speech model streamed last is
+                    // enough. Test each honest offset; the comparison itself stays
+                    // character-for-character, so the span selected is still text this
+                    // session wrote and nothing else.
+                    for (int back = 0; back <= 2 && !matched; ++back) {
+                        if (span) { span->Release(); span = nullptr; }
+                        if (FAILED(caret->Clone(&span)) || !span) break;
+                        kept = cands[ci];
+                        int moved = 0;
+                        if (back) {
+                            span->MoveEndpointByUnit(TextPatternRangeEndpoint_End,
+                                                     TextUnit_Character, -back, &moved);
+                            if (moved != back) continue;
+                        }
+                        span->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character,
+                                                 -(int)kept.size(), &moved);
+                        BSTR b = nullptr;
+                        std::wstring seen;
+                        if (SUCCEEDED(span->GetText(-1, &b))) { if (b) { seen = b; SysFreeString(b); } }
+                        matched = (seen == kept);
+                        lastSeen = seen;
+                    }
+                }
                 }
                 if (matched) {                       // nothing is selected until the span matches exactly
                         if (FAILED(span->Select())) {
@@ -3609,7 +3671,7 @@ static DWORD WINAPI PolishThread(LPVOID p)
     if (!oneShot && g_uttStarted) {
         wchar_t last = 0;
         { std::lock_guard<std::mutex> il(g_injectMu); last = g_lastInjected; }
-        if (iswalnum(last)) {
+        if (ClosingPeriodOwed(job->target, last)) {
             g_drainActive = true;
             QueueInject(L".", false);
             Log(L"INFO", L"polish fallback: closing period typed instead");

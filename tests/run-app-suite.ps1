@@ -37,8 +37,61 @@ $sets = @{
     'Teams'     = @{ Match = @('Teams');                 Where = 'chat compose box' }
     'Outlook'   = @{ Match = 'Outlook';               Where = 'mail body (Edge)' }
     'Notepad++' = @{ Match = @('Notepad++');             Where = 'editor pane' }
-    'VS Code'   = @{ Match = @('Visual Studio Code');    Where = 'editor pane' }
+    # VS Code dictates into the assistant's chat box, not the code editor: that is the
+    # surface with a caret a user reaches by voice, and the one every rewrite test has
+    # proved. The box is a ComboBox named "Message input"; it is focused by name before
+    # each pass, because activating the window alone leaves focus on the workbench and
+    # the session then lands nowhere.
+    'VS Code'   = @{ Match = @('Visual Studio Code');    Where = 'chat input (Message input)';
+                     FocusName = 'Message input' }
 }
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, Microsoft.VisualBasic
+# Place the caret where the user would place it, by accessibility name rather than by
+# clicking coordinates that move when a window moves. Best effort: a missing element is
+# reported and the run continues, because a row that cannot be judged must say so.
+function Set-UiaFocusOn([string] $titleToken, [string] $elementName) {
+    $p = Get-Process | Where-Object { $_.MainWindowTitle -like "*$titleToken*" } | Select-Object -First 1
+    if (-not $p) { return 'no window' }
+    $win = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    if (-not $win) { return 'no automation element for the window' }
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $elementName)
+    $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    if (-not $el) { return "no element named '$elementName'" }
+    # UIA refuses SetFocus to an element of a background window, and the harness
+    # activates the window only after this call, so bring it up and try once more.
+    foreach ($attempt in 1..2) {
+        try { $el.SetFocus(); Start-Sleep -Milliseconds 350; break }
+        catch {
+            if ($attempt -eq 1) {
+                try { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) | Out-Null } catch { }
+                Start-Sleep -Milliseconds 600
+            } else { return "SetFocus refused: $($_.Exception.Message)" }
+        }
+    }
+    # SetFocus on the box's own element is not the same as putting a caret in it: the
+    # element a chat input exposes as a ComboBox is a wrapper, and its text provider
+    # does not follow the caret the way the inner editing area does. Press End once the
+    # focus has landed - the keystroke has to be handled by whatever really edits the
+    # text, and after it the text provider reports the caret where the text actually is.
+    try {
+        [void][TiroSuiteClick]::keybd_event(0x23, 0, 0, [UIntPtr]::Zero)
+        [void][TiroSuiteClick]::keybd_event(0x23, 0, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 450
+        return "focused '$elementName', caret sent to the line end"
+    } catch { return "focused '$elementName' (caret nudge failed: $($_.Exception.Message))" }
+}
+
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class TiroSuiteClick {
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+}
+"@
 
 Add-Type @"
 using System;
@@ -106,7 +159,7 @@ foreach ($name in $Apps) {
     $found = Find-Window $set.Match
     if ($found) {
         Write-Host ("{0,-18} {1,-43} {2}" -f $name, $found.Title.Substring(0, [Math]::Min(43, $found.Title.Length)), $set.Where)
-        $runList += @{ Name = $name; Match = $found.Token; Title = $found.Title }
+        $runList += @{ Name = $name; Match = $found.Token; Title = $found.Title; FocusName = $set.FocusName }
     } else {
         Write-Host ("{0,-18} {1}" -f $name, 'NOT RUNNING - skipped')
     }
@@ -120,6 +173,13 @@ $results = @()
 foreach ($app in $runList) {
     foreach ($mode in @('basic', 'polish')) {
         if ($mode -eq 'polish') { Set-Polish 1 } else { Set-Polish 0 }
+        # A surface with no caret holds nothing: focus the named element first when the
+        # application map names one, and say what happened in the console line so an
+        # unreadable row cannot be mistaken for a passing one.
+        $focusNote = ''
+        if ($app.FocusName) {
+            $focusNote = ' focus=' + (Set-UiaFocusOn $app.Match $app.FocusName)
+        }
         $tmp = Join-Path $env:TEMP ("tiro-suite-{0}-{1}.txt" -f ($app.Name -replace '[^A-Za-z]',''), $mode)
         if (Test-Path $tmp) { Remove-Item $tmp -Force }
         $cli = @('--debug', '--live', $Wav, '--target', $app.Match, '--focus', '--stop',
@@ -140,7 +200,7 @@ foreach ($app in $runList) {
         $results += [pscustomobject]@{
             App = $app.Name; Mode = $mode; Verdict = $verdict; Match = $pct; Seconds = $secs; Text = $text
         }
-        Write-Host ("{0,-18} {1,-7} {2,-14} {3,3}%  {4,3}s  {5}" -f $app.Name, $mode, $verdict, $pct, $secs, $text)
+        Write-Host ("{0,-18} {1,-7} {2,-14} {3,3}%  {4,3}s  {5}{6}" -f $app.Name, $mode, $verdict, $pct, $secs, $text, $focusNote)
     }
 }
 

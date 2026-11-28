@@ -612,14 +612,24 @@ the caret's text pattern, and it is guarded twice — the characters behind the
 caret are compared with what this session dictated, and the selection the
 application reports holding is compared again — so it can only ever remove text
 Tiro wrote. A target that fails either comparison is left exactly as typed.
-Tiro never borrows the clipboard, in this route or any other.
+Because a surface may put a mark of its own after the dictated span — a period
+its own model streamed last — the span is sought at the caret and at the one or
+two characters behind it; the comparison at each offset is still character for
+character, so widening the search never widens what may be selected. A surface
+whose caret range arrives late is asked again, within a bounded wait, rather
+than being refused on the first answer. Tiro never borrows the clipboard, in
+this route or any other.
 
 Exactly one punctuation authority acts per session, decided when dictation
 turns on: if the target supports a rewrite — the one-shot replace or the
 guarded retype — the punctuation model owns the FINAL form, applied once at
 stop; if it supports neither — or the capability cannot be established within
 700 ms, since accessibility queries into a broken provider can hang — the speech
-model's own punctuation stands as typed and no polish pass runs. Excluding an
+model's own punctuation stands as typed and no polish pass runs. That first
+answer describes only what held focus in the instant the key went down, and
+focus is often still travelling: a stop therefore asks the same question once
+more after the microphone has closed, where waiting costs nobody anything, and
+only a second refusal leaves a session without polish. Excluding an
 application from polish is a decision Tiro has to be able to justify in the log
 with the specific test that failed, not with a guess about the toolkit. In both modes the live text carries
 exactly what the speech model dictated: nothing is stripped on the way in, so
@@ -632,9 +642,13 @@ the new value back; a provider that accepts the write and never shows it
 mode chosen is logged for every session.
 
 In speech-model mode the session is a sentence: users stop dictation at logical
-sentence ends, so Tiro owns that boundary. On a **user** stop only, if the last
-injected character was word-like, a closing period is written before the drain
-closes; forced stops type nothing further. The session's first letter is
+sentence ends, so Tiro owns that boundary. On a **user** stop only, and only
+when the page itself reports the character in front of the caret to be a word
+character, a closing period is written before the drain closes; forced stops
+type nothing further. The page is asked rather than remembered: what Tiro last
+queued describes its own queue, not the document, and a draft already closed
+with a period was handed a second one when the decision came from memory
+(measured live, in a Teams chat). The session's first letter is
 capitalised whatever the speech model sent — in every mode, since one rewrite
 confirms it rather than fights it — and when the decoder stream — which
 runs on across sessions — finally closes the previous utterance with a "."
@@ -642,8 +656,9 @@ that arrives as the next session's first token, it is dropped: it duplicates a
 mark Tiro has already written, and a new sentence never legitimately begins
 with one. One space survives at each seam. On a supported target the closing
 period is the rewrite's own work; if that rewrite is nonetheless refused, the
-period is typed at the caret instead, so every user stop ends as a sentence no
-matter which writer the app honours.
+period is typed at the caret instead — after the same question to the page, so a
+sentence the surface had already closed is not closed twice. Every user stop
+ends as one sentence, whichever writer the application honours.
 
 A user stop finishes the sentence all the way down to the decoder: the
 microphone closes immediately, everything already captured keeps flowing,
@@ -1099,7 +1114,7 @@ Scenario: A supported target silences nothing and rewrites once
   And the target supports the one-shot rewrite
   When the user dictates and the speech model supplies punctuation inline
   Then the injected text carries those marks exactly as supplied
-  And the log records "polish mode: punctuation model (target supports one-shot replace)"
+  And the log records "polish mode: punctuation model (target supports a rewrite)"
   When the user stops dictating with the hotkey
   Then the text is rewritten once by the punctuation model
 
@@ -1127,6 +1142,27 @@ Scenario: A speech-mode session ends as a sentence
   When the user dictates a sentence and stops with the hotkey
   Then the session's first letter appears capitalised
   And the sentence ends with a period
+
+Scenario: A sentence the application already closed is not closed twice
+  Given punctuation is enabled and the target supports no rewrite route
+  And the text in front of the caret already ends with a period
+  When the user stops dictation
+  Then no closing period is typed
+  And no second full stop appears in the document
+
+Scenario: A refusal of polish is asked a second time once the microphone is closed
+  Given punctuation is enabled
+  And the target answers "no rewrite route" while focus is still moving
+  And the same target answers that a rewrite exists once dictation has stopped
+  When the user stops dictation
+  Then the polish pass runs
+  And the log records "polish mode: punctuation model (capability re-checked once the mic closed)"
+
+Scenario: The read-back follows the caret, not the window's chrome
+  Given the suite reads the target back after a session
+  And the application's ribbon carries a writable field of its own
+  Then the read comes from the focused document and not from that field
+  And text that is a URL is never accepted as the dictated text
   And the log records "session end: closing period added"
   When the user dictates another sentence in the same document and stops
   Then the seam carries one space and no duplicated period
