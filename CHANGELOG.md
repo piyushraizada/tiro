@@ -42,6 +42,14 @@
   release is built, and the binary is compiled with control-flow and address
   randomisation protection enabled.
 
+**Known limitation — the chat box in Visual Studio Code.** Dictation there is
+word for word correct, and nothing is ever written twice, but the punctuation
+and capitalisation come from the recogniser rather than from the polish pass, so
+a sentence may need a full stop touched up by hand. Every other application we
+test receives the corrected sentence. The reason is specific to that one box and
+is the first thing we intend to fix; your text is never left in a worse state in
+the meantime.
+
 ## 1.1.0
 
 * **Every sentence you dictate ends complete.** Stop dictating and the
