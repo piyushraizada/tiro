@@ -17,6 +17,17 @@
   housekeeping step could discard speech that was already waiting to be
   transcribed; it now leaves a running session alone, so a sentence begun the
   instant Tiro starts arrives whole.
+* **Polish now reaches the applications that used to refuse it.** Chat boxes and
+  other modern inputs sometimes accept a correction and then quietly ignore it.
+  When that happens Tiro now fixes the sentence the way you would: it selects
+  the words it just typed for you and types the corrected sentence over them.
+  It only ever touches text Tiro itself wrote — if anything else is in the way,
+  your text is left exactly as it is.
+* **Your next sentence starts with a space.** Dictating after Tiro has been
+  restarted, or into a document that already had text in it, could leave the new
+  sentence glued to the previous full stop; Tiro now looks at what is already
+  there and separates the two, so the page reads "bank. The quick…" instead of
+  "bank.The quick…".
 * **No more double full stop.** When the polished sentence was already
   punctuated, the closing period could be added a second time; the polished
   sentence is now the only one writing its final mark.

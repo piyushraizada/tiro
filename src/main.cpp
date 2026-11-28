@@ -553,6 +553,7 @@ static std::atomic<bool> g_polishCancel{ false };
 static bool         g_suiteRun   = false;   // --live was started by the suite
 static bool         g_suiteStop  = false;   // stop dictation after feeding, like a user
 static std::wstring g_suiteExpect;          // what the recogniser should have said
+static std::wstring g_suiteSent;            // what the session typed, kept when polish takes it
 static std::wstring g_suiteResult;          // where to write the verdict line
 static std::wstring g_suiteMode;            // "basic" or "polish", for the result line
 static bool         g_suiteFocus = false;   // bring the target forward first
@@ -572,6 +573,9 @@ static wchar_t g_lastInjected = 0;     // last char queued for injection (see Qu
 static wchar_t g_docTail = 0;          // last char typed, surviving queue clears
 static HWND g_prevSessionTarget = nullptr;   // window the last session typed into
 static bool TargetSupportsOneShot(HWND top);   // defined with the rewrite paths
+static bool TargetSupportsPolish(HWND top);    // one-shot replace OR a guarded retype
+static bool FocusedUiaTextSelectable(HWND target);   // defined with the rewrite paths
+static wchar_t ReadCharBeforeCaret(HWND target);   // defined with the read-back helpers
 struct ModeProbeCtx { HWND target; unsigned long long gen; };
 static DWORD WINAPI ModeProbeThread(LPVOID p); // decides it away from the microphone
 static std::atomic<unsigned long long> g_sessionGen{ 0 };  // probe results belong to one session
@@ -726,6 +730,22 @@ static void CloseCapture()
 
 static std::wstring FgProcessName(HWND h);   // defined below; used by the turn-on log
 
+// What precedes the caret decides whether the session's first word gets a separating space.
+// In-process memory answers it when this session follows one in the same window; otherwise the
+// document itself is asked, so a sentence dictated after a restart - or into a document that
+// already has text - lands as "bank. The quick", not "bank.The quick".
+static void PrimeSessionSeparator()
+{
+    const bool sameWindowAsLast = (g_docTail && g.target == g_prevSessionTarget);
+    const wchar_t caretBefore = sameWindowAsLast ? 0 : ReadCharBeforeCaret(g.target);
+    {
+        std::lock_guard<std::mutex> il(g_injectMu);   // the injector owns this field
+        if (sameWindowAsLast) g_lastInjected = g_docTail;
+        else if (caretBefore)  g_lastInjected = caretBefore;
+    }
+    g_prevSessionTarget = g.target;
+}
+
 static void TurnOn()
 {
     if (EnumDevices().empty()) {
@@ -800,11 +820,7 @@ static void TurnOn()
     // With the decoder retired per session, the model no longer trails a space
     // across the seam, so when resuming in the SAME window the remembered last
     // typed character stands in for it; a different window starts fresh.
-    if (g_docTail && g.target == g_prevSessionTarget) {
-        std::lock_guard<std::mutex> il(g_injectMu);   // the injector owns this field
-        g_lastInjected = g_docTail;
-    }
-    g_prevSessionTarget = g.target;
+    PrimeSessionSeparator();
     g_uttStarted = false;
     // The capability probe must never delay the microphone: accessibility into an
     // Electron window takes up to its 700 ms budget, and every one of those
@@ -818,7 +834,7 @@ static void TurnOn()
         ModeProbeCtx* ctx = new ModeProbeCtx{ g.target, ++g_sessionGen };
         HANDLE probeTh = CreateThread(nullptr, 0, ModeProbeThread, ctx, 0, nullptr);
         if (probeTh) CloseHandle(probeTh);
-        else { delete ctx; g_probePending = false; g_sessionPolish = g_polishEnabled && TargetSupportsOneShot(g.target); }
+        else { delete ctx; g_probePending = false; g_sessionPolish = g_polishEnabled && TargetSupportsPolish(g.target); }
     }
     SetState(kOn);
     Log(L"INFO", L"dictation on: capture open at 16 kHz mono");
@@ -2882,6 +2898,12 @@ static bool FocusedUiaValueWritable(HWND target)
     bool ok = false;
     do {
         if (FAILED(uia->GetFocusedElement(&el)) || !el) break;
+        // A combo box's value is the whole field, not a span inside a document: writing it back
+        // replaces everything the field held, including text Tiro never typed. Chat drafts are
+        // exactly that shape, so they keep the speech model's punctuation and the closing period.
+        CONTROLTYPEID ct = 0;
+        if (FAILED(el->get_CurrentControlType(&ct))) break;
+        if (ct == UIA_ComboBoxControlTypeId) break;
         UIA_HWND hh = 0;
         if (SUCCEEDED(el->get_CurrentNativeWindowHandle(&hh)) && hh) {
             HWND eh = (HWND)(INT_PTR)hh;
@@ -2916,6 +2938,12 @@ static std::wstring UiaFocusedValue(HWND target)
     IUIAutomationValuePattern* vp = nullptr;
     do {
         if (FAILED(uia->GetFocusedElement(&el)) || !el) break;
+        // A combo box's value is the whole field, not a span inside a document: writing it back
+        // replaces everything the field held, including text Tiro never typed. Chat drafts are
+        // exactly that shape, so they keep the speech model's punctuation and the closing period.
+        CONTROLTYPEID ct = 0;
+        if (FAILED(el->get_CurrentControlType(&ct))) break;
+        if (ct == UIA_ComboBoxControlTypeId) break;
         UIA_HWND hh = 0;
         if (SUCCEEDED(el->get_CurrentNativeWindowHandle(&hh)) && hh) {
             HWND eh = (HWND)(INT_PTR)hh;
@@ -3017,6 +3045,7 @@ static std::wstring ReadElementText(IUIAutomationElement* el)
     return out;
 }
 
+
 // Read the target back. Order matters: a text input (Edit) is tried before a document, because a
 // Chromium window reports the page itself as a Document whose text is the page, while the box the
 // user is dictating into is an Edit. Contenteditable surfaces arrive as Edit too. A document is
@@ -3113,6 +3142,67 @@ static std::wstring ReadTargetText(HWND target)
     return std::wstring();
 }
 
+// The character immediately before the caret, asked of the document itself. The separator rule
+// needs one fact: does the text already stop next to where this sentence will start? A session in
+// a fresh process has no memory of the last character it typed, so it asks instead of guessing.
+// Best effort and bounded - 0 means "no idea", and the caller keeps its old behaviour.
+static wchar_t ReadCharBeforeCaret(HWND target)
+{
+    if (!target) return 0;
+    IUIAutomation* uia = UiaSingleton();
+    if (uia) {
+        IUIAutomationElement* el = nullptr;
+        if (SUCCEEDED(uia->GetFocusedElement(&el)) && el) {
+            IUnknown* p = nullptr;
+            std::wstring before;
+            if (SUCCEEDED(el->GetCurrentPattern(UIA_TextPatternId, &p)) && p) {
+                IUIAutomationTextPattern* tp = nullptr;
+                if (SUCCEEDED(p->QueryInterface(IID_PPV_ARGS(&tp)))) {
+                    IUIAutomationTextRangeArray* sel = nullptr;
+                    if (SUCCEEDED(tp->GetSelection(&sel)) && sel) {
+                        int n = 0;
+                        sel->get_Length(&n);
+                        if (n > 0) {
+                            IUIAutomationTextRange* r = nullptr;
+                            if (SUCCEEDED(sel->GetElement(0, &r)) && r) {
+                                IUIAutomationTextRange* lead = nullptr;
+                                if (SUCCEEDED(r->Clone(&lead)) && lead) {
+                                    // Collapse the copy onto the caret's start, then step back one
+                                    // character: whatever it then holds is the preceding character.
+                                    lead->MoveEndpointByRange(TextPatternRangeEndpoint_End, r,
+                                                              TextPatternRangeEndpoint_Start);
+                                    int moved = 0;
+                                    lead->MoveEndpointByUnit(TextPatternRangeEndpoint_Start,
+                                                             TextUnit_Character, -1, &moved);
+                                    BSTR b = nullptr;
+                                    if (SUCCEEDED(lead->GetText(-1, &b)) && b) {
+                                        before = b;
+                                        SysFreeString(b);
+                                    }
+                                    lead->Release();
+                                }
+                                r->Release();
+                            }
+                        }
+                        sel->Release();
+                    }
+                    tp->Release();
+                }
+                p->Release();
+            }
+            el->Release();
+            for (size_t i = before.size(); i > 0; --i)
+                if (!iswspace(before[i - 1])) return before[i - 1];
+        }
+    }
+    // No text pattern (a classic control, or Scintilla): fall back to the end of the text, which
+    // is where dictation lands in the overwhelming majority of sessions.
+    std::wstring text = ReadTargetText(target);
+    for (size_t i = text.size(); i > 0; --i)
+        if (!iswspace(text[i - 1])) return text[i - 1];
+    return 0;
+}
+
 // Bring a window to the foreground from a background process. Windows refuses SetForegroundWindow
 // to a process that does not own the foreground and did not receive the last input, so attach to
 // the foreground thread for the duration of the call; that is the part the ALT nudge alone cannot
@@ -3152,9 +3242,18 @@ static void SuiteCheck()
     int pctRead = g_suiteExpect.empty() ? (read.empty() ? 0 : 100)
                                         : SuiteMatchPct(g_suiteExpect, read);
     bool readOk = !read.empty() && pctRead >= 80;
-    int pctSent = g_suiteExpect.empty() ? (g_sessionText.empty() ? 0 : 100)
-                                        : SuiteMatchPct(g_suiteExpect, g_sessionText);
-    bool sentOk = !g_sessionText.empty() && pctSent >= 80;
+    const std::wstring sent = g_suiteSent.empty() ? g_sessionText : g_suiteSent;
+    int pctSent = g_suiteExpect.empty() ? (sent.empty() ? 0 : 100)
+                                        : SuiteMatchPct(g_suiteExpect, sent);
+    bool sentOk = !sent.empty() && pctSent >= 80;
+    // The seam: the sentence must not be glued to whatever the document already held. Compare the
+    // document against what this session actually typed and look at the character in front of it.
+    bool seamOk = true;
+    if (!read.empty() && sent.size() >= 20) {
+        size_t pos = read.rfind(sent);
+        if (pos != std::wstring::npos && pos > 0)
+            seamOk = iswspace(read[pos - 1]) || iswspace(sent[0]);
+    }
     // PASS              the target reads back the sentence: dictation demonstrably works.
     // PASS_DELIVERED    the keystrokes were delivered but this application's accessibility does
     //                   not expose its text (Electron frames in particular). Recorded as a pass
@@ -3162,31 +3261,215 @@ static void SuiteCheck()
     // FAIL / FAIL_...   nothing usable arrived.
     const wchar_t* verdict;
     bool pass;
-    if (readOk)       { verdict = L"PASS";           pass = true;  }
+    if (!seamOk)      { verdict = L"FAIL_SEAM";      pass = false; }
+    else if (readOk)  { verdict = L"PASS";           pass = true;  }
     else if (sentOk)  { verdict = L"PASS_DELIVERED"; pass = true;  }
-    else if (!read.empty() || !g_sessionText.empty())
+    else if (!read.empty() || !sent.empty())
                       { verdict = L"FAIL";           pass = false; }
     else              { verdict = L"FAIL_DELIVERED"; pass = false; }
     std::wstring line = std::wstring(L"suite: ") + verdict +
                         L" | mode=" + g_suiteMode +
                         L" | read=" + std::to_wstring(pctRead) + L"% sent=" + std::to_wstring(pctSent) + L"%" +
-                        L" | read=\"" + read + L"\" | sent=\"" + g_sessionText + L"\"";
+                        L" | seam=" + std::wstring(seamOk ? L"ok" : L"GLUED") +
+                        L" | read=\"" + read + L"\" | sent=\"" + sent + L"\"";
     Log(pass ? L"INFO" : L"ERROR", line);
     SuiteWriteResult(g_suiteMode.c_str(), verdict, readOk ? pctRead : pctSent,
-                     readOk ? read : g_sessionText);
+                     readOk ? read : sent);
     PostMessageW(g.hwnd, WM_CLOSE, 0, 0);
 }
 
+
+// Does the focused element belong to this window? Same test the one-shot probe uses:
+// compare native handles, and let an element that reports no handle through (a
+// Chromium control in a composition does) rather than refusing on a missing detail.
+static bool ElementInTop(HWND target, IUIAutomationElement* el)
+{
+    UIA_HWND hh = 0;
+    if (FAILED(el->get_CurrentNativeWindowHandle(&hh)) || !hh) return true;
+    HWND eh = (HWND)(INT_PTR)hh;
+    return eh == target || IsChild(target, eh) || IsChild(eh, target);
+}
+
+// ---- Last-resort rewrite: select the dictated span, retype the corrected one ----
+// Some surfaces accept neither EM_REPLACESEL nor a UIA value write - the chat boxes
+// built on Chromium answer SetValue and then ignore it. They are still rewriteable
+// the way a person fixes a sentence: select exactly what was just typed, and type the
+// corrected version over it. Keystrokes only; the clipboard is never touched, here or
+// anywhere else. The destructive half is guarded twice - the characters behind the
+// caret are matched against what this session typed before anything is selected, and
+// the selection the application actually holds is read back before the typing starts -
+// so a caret that moved, or a document that moved on, cannot lose somebody else's text.
+static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::wstring& polished)
+{
+    if (g_polishCancel || !IsWindow(target) || raw.empty() || polished.empty()) return false;
+    g_rewriteStage = L"retype";
+    IUIAutomation* uia = UiaSingleton();
+    if (!uia) return false;
+    IUIAutomationElement* el = nullptr;
+    if (FAILED(uia->GetFocusedElement(&el)) || !el) return false;
+    bool ok = false;
+    do {
+        if (!ElementInTop(target, el)) break;
+        IUnknown* pat = nullptr;
+        if (FAILED(el->GetCurrentPattern(UIA_TextPatternId, &pat)) || !pat) { g_rewriteStage = L"retype:no-text-pattern"; break; }
+        IUIAutomationTextPattern* tp = nullptr;
+        if (FAILED(pat->QueryInterface(IID_PPV_ARGS(&tp)))) { pat->Release(); break; }
+        pat->Release();
+        IUIAutomationTextRangeArray* sel = nullptr;
+        IUIAutomationTextRange* span = nullptr;
+        bool guard = false;
+        // Chromium hands out the caret range lazily: ask a few times before concluding the
+        // surface has no selection at all.
+        for (int try2 = 0; try2 < 4 && !sel; ++try2) {
+            if (SUCCEEDED(tp->GetSelection(&sel)) && sel) {
+                int c0 = 0; sel->get_Length(&c0);
+                if (c0 != 1) { sel->Release(); sel = nullptr; if (try2 < 3) Sleep(60); }
+            } else if (try2 < 3) Sleep(60);
+        }
+        if (sel) {
+            IUIAutomationTextRange* caret = nullptr;
+            if (SUCCEEDED(sel->GetElement(0, &caret)) && caret) {
+                // An application is free to tidy whitespace at the edges of its field - a chat
+                // box that drops the space a sentence opens with is enough to fail an exact-length
+                // comparison. Try the span at each length the text could honestly have and accept
+                // only a character-for-character match at one of them.
+                std::wstring cands[2]; int ncand = 1;
+                cands[0] = raw;
+                {
+                    size_t w0 = raw.find_first_not_of(L" \t\r\n");
+                    size_t w1 = raw.find_last_not_of(L" \t\r\n");
+                    if (w0 != std::wstring::npos) {
+                        std::wstring t = raw.substr(w0, w1 - w0 + 1);
+                        if (t != raw) cands[ncand++] = t;
+                    }
+                }
+                bool matched = false;
+                std::wstring kept = raw, lastSeen;
+                for (int ci = 0; ci < ncand && !matched; ++ci) {
+                    if (span) { span->Release(); span = nullptr; }
+                    if (FAILED(caret->Clone(&span)) || !span) break;
+                    kept = cands[ci];
+                    int moved = 0;
+                    span->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character,
+                                             -(int)kept.size(), &moved);
+                    BSTR b = nullptr;
+                    std::wstring seen;
+                    if (SUCCEEDED(span->GetText(-1, &b))) { if (b) { seen = b; SysFreeString(b); } }
+                    matched = (seen == kept);
+                    lastSeen = seen;
+                }
+                if (matched) {                       // nothing is selected until the span matches exactly
+                        if (FAILED(span->Select())) {
+                            g_rewriteStage = L"retype:select-refused";
+                        } else {
+                            // Chromium applies a selection on its own timeline and sometimes
+                            // hands it back as several ranges. Ask repeatedly, and accept only a
+                            // range whose text is exactly the dictated span - a selection that
+                            // covers more than that is somebody else's text and never gets typed over.
+                            for (int try3 = 0; try3 < 6 && !guard; ++try3) {
+                                IUIAutomationTextRangeArray* s2 = nullptr;
+                                if (SUCCEEDED(tp->GetSelection(&s2)) && s2) {
+                                    int c3 = 0; s2->get_Length(&c3);
+                                    for (int i = 0; i < c3 && !guard; ++i) {
+                                        IUIAutomationTextRange* r3 = nullptr;
+                                        if (SUCCEEDED(s2->GetElement(i, &r3)) && r3) {
+                                            BSTR b3 = nullptr;
+                                            std::wstring now;
+                                            if (SUCCEEDED(r3->GetText(-1, &b3))) { if (b3) { now = b3; SysFreeString(b3); } }
+                                            r3->Release();
+                                            if (now == raw || now == kept) guard = true;
+                                        }
+                                    }
+                                    s2->Release();
+                                }
+                                if (!guard && try3 < 5) Sleep(60);
+                            }
+                            if (!guard) g_rewriteStage = L"retype:selection-not-held";
+                        }
+                    } else {
+                        g_rewriteStage = L"retype:span-mismatch";
+                        if (g_suiteRun)   // harness text only: never log a user's document
+                            Log(L"WARN", L"polish: span want(" + std::to_wstring(kept.size()) + L")=[" + kept +
+                                       L"] got(" + std::to_wstring(lastSeen.size()) + L")=[" + lastSeen + L"]");
+                        Log(L"WARN", L"polish: the span behind the caret is not the dictated text; left as typed");
+                    }
+                caret->Release();
+            }
+            sel->Release();
+        }
+        tp->Release();
+        if (!guard) { if (!sel) g_rewriteStage = L"retype:no-selection"; if (span) span->Release(); el->Release(); return false; }
+        if (g_polishCancel) { span->Release(); el->Release(); return false; }
+        SendUnicode(polished, 0);
+        if (span) span->Release();
+        // Read back what the surface holds now. A match confirms the retype; the raw
+        // text still present means the keystrokes were refused; a surface that cannot
+        // be read is judged by the guarded selection it accepted, and says so.
+        bool verified = false, stillRaw = false;
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            std::wstring after = ReadTargetText(target);
+            if (after.empty()) break;
+            while (!after.empty() && iswspace(after.back())) after.pop_back();
+            if (after.size() >= polished.size() &&
+                after.compare(after.size() - polished.size(), polished.size(), polished) == 0) {
+                verified = true; break;
+            }
+            if (after.size() >= raw.size() &&
+                after.compare(after.size() - raw.size(), raw.size(), raw) == 0) stillRaw = true;
+            Sleep(60);
+        }
+        Log(verified ? L"INFO" : (stillRaw ? L"WARN" : L"INFO"),
+            verified ? L"polish: retyped the dictated span with the corrected sentence"
+                     : (stillRaw ? L"polish: retype refused; text left as typed"
+                                 : L"polish: retyped the span (surface does not read back, unverified)"));
+        ok = verified || !stillRaw;
+    } while (false);
+    el->Release();
+    return ok;
+}
+
+// Does this surface expose a text pattern well enough for the span behind the caret
+// to be located and selected? Deliberately looser than the one-shot probe: a chat box
+// that ignores a value write can still be retyped, and quietly excluding an
+// application from polish is a loss the user feels, not a technical wall.
+static bool FocusedUiaTextSelectable(HWND target)
+{
+    IUIAutomation* uia = UiaSingleton();
+    if (!uia) return false;
+    IUIAutomationElement* el = nullptr;
+    if (FAILED(uia->GetFocusedElement(&el)) || !el) return false;
+    bool ok = false;
+    do {
+        if (!ElementInTop(target, el)) break;
+        IUnknown* pat = nullptr;
+        if (FAILED(el->GetCurrentPattern(UIA_TextPatternId, &pat)) || !pat) break;
+        pat->Release();
+        IUnknown* v = nullptr;   // a field that advertises a value and calls itself read-only stays untouched
+        if (SUCCEEDED(el->GetCurrentPattern(UIA_ValuePatternId, &v)) && v) {
+            IUIAutomationValuePattern* vp = nullptr;
+            if (SUCCEEDED(v->QueryInterface(IID_PPV_ARGS(&vp)))) {
+                BOOL ro = FALSE;
+                ok = !(SUCCEEDED(vp->get_CurrentIsReadOnly(&ro)) && ro);
+                vp->Release();
+            } else ok = true;
+            v->Release();
+        } else ok = true;
+    } while (false);
+    el->Release();
+    return ok;
+}
 
 // UIA calls into a misbehaving provider can block for seconds, so the query runs
 // on its own thread and TurnOn waits at most 700 ms. Unknown falls back to
 // "unsupported", which is the conservative answer: the speech model keeps
 // typing its own punctuation and no rewrite will be attempted.
-struct CapProbe { HWND top; bool ok; HANDLE done; };
+struct CapProbe { HWND top; bool ok; bool retype; HANDLE done; };
+static bool g_capRetype = false;   // the looser answer from the same probe
 static DWORD WINAPI CapProbeThread(LPVOID p)
 {
     CapProbe* c = (CapProbe*)p;
     c->ok = FocusedUiaValueWritable(c->top);
+    c->retype = FocusedUiaTextSelectable(c->top);
     SetEvent(c->done);
     return 0;
 }
@@ -3204,16 +3487,27 @@ static bool TargetSupportsOneShot(HWND top)
         if (wcsstr(cls, L"D2DPT") || wcsstr(cls, L"d2dpt")) return false;
         if (_wcsicmp(cls, L"Edit") == 0 || wcsstr(cls, L"RICHEDIT")) return true;
     }
-    CapProbe probe{ top, false, CreateEventW(nullptr, TRUE, FALSE, nullptr) };
+    CapProbe probe{ top, false, false, CreateEventW(nullptr, TRUE, FALSE, nullptr) };
     if (!probe.done) return false;
     HANDLE th = CreateThread(nullptr, 0, CapProbeThread, &probe, 0, nullptr);
     bool ok = false;
     if (th) {
         ok = (WaitForSingleObject(probe.done, 700) == WAIT_OBJECT_0) && probe.ok;
+        g_capRetype = (WaitForSingleObject(probe.done, 0) == WAIT_OBJECT_0) && probe.retype;
         if (!ok) CloseHandle(th);   // hung provider: the thread finishes on its own
     }
     CloseHandle(probe.done);
     return ok;
+}
+
+// Should the punctuation model run for this session at all? Yes if any rewrite route
+// exists - the one-shot replace, or selecting the dictated span and retyping it. The
+// second route is what Chromium/Electron chat boxes accept after they refuse a value
+// write, so VS Code and Teams keep polish instead of being silently excluded from it.
+static bool TargetSupportsPolish(HWND top)
+{
+    if (TargetSupportsOneShot(top)) return true;
+    return g_capRetype;
 }
 
 // The mode decision runs here so TurnOn returns to opening the microphone
@@ -3222,15 +3516,15 @@ static bool TargetSupportsOneShot(HWND top)
 static DWORD WINAPI ModeProbeThread(LPVOID p)
 {
     ModeProbeCtx* ctx = (ModeProbeCtx*)p;
-    bool ok = g_polishEnabled && TargetSupportsOneShot(ctx->target);
+    bool ok = g_polishEnabled && TargetSupportsPolish(ctx->target);
     if (g_sessionGen == ctx->gen) {
         g_sessionPolish = ok;
         g_probePending = false;
     }
     delete ctx;
     Log(L"INFO", ok
-        ? L"polish mode: punctuation model (target supports one-shot replace)"
-        : L"polish mode: speech-model punctuation (target does not support one-shot replace)");
+        ? L"polish mode: punctuation model (target supports a rewrite)"
+        : L"polish mode: speech-model punctuation (target supports no rewrite route)");
     return 0;
 }
 
@@ -3280,6 +3574,12 @@ static DWORD WINAPI PolishThread(LPVOID p)
     if (!oneShot) {
         oneShot = RewriteViaUIAValue(job->target, job->text, out);
         via = L"uia-value";
+    }
+    if (!oneShot) {
+        // The surface refused every programmatic replace. Select the span and retype
+        // it rather than handing the user unpunctuated text.
+        oneShot = RewriteViaRetype(job->target, job->text, out);
+        if (oneShot) via = L"retype";
     }
     ULONGLONG dt2 = GetTickCount64() - t1;
     if (LogTextEnabled()) {
@@ -3677,6 +3977,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             std::unique_lock<std::mutex> lk(g_polishMu);
             g_polishCv.wait_for(lk, std::chrono::seconds(3), [] { return !g_delivering; });
             text.swap(g_sessionText);
+            // The polish worker now owns the text, so the suite would lose the record of what this
+            // session actually typed - and judge a passing run on the closing period alone.
+            if (g_suiteRun && g_suiteSent.empty()) g_suiteSent = text;
         }
         if (text.empty() || !punct::Ready()) {
             if (!text.empty()) Log(L"INFO", L"polish skipped: model not ready yet");
@@ -4291,7 +4594,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                 // way TurnOn begins it: a fresh sentence, and the punctuation-capability probe
                 // that the stop path waits on. Without this the suite exercises no polish at all.
                 g_uttStarted = false;
-                g_prevSessionTarget = g.target;
+                g_suiteSent.clear();
+                PrimeSessionSeparator();
                 g_probePending = true;
                 ModeProbeCtx* ctx = new ModeProbeCtx{ g.target, ++g_sessionGen };
                 HANDLE probeTh = CreateThread(nullptr, 0, ModeProbeThread, ctx, 0, nullptr);
@@ -4299,7 +4603,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                 else {
                     delete ctx;
                     g_probePending = false;
-                    g_sessionPolish = g_polishEnabled && TargetSupportsOneShot(g.target);
+                    g_sessionPolish = g_polishEnabled && TargetSupportsPolish(g.target);
                 }
             }
             CreateThread(nullptr, 0, FeederThread, nullptr, 0, nullptr);

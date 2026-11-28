@@ -606,15 +606,22 @@ accessibility tree can lag the last keystroke — Chromium exposes no
 the handshake is retried for up to 400 ms before it counts as a refusal; a
 definitive answer (a read-only target, a caret that has moved) is never retried.
 Targets matching
-neither are left exactly as typed; Tiro never borrows the clipboard and never
-sends backspace or selection keystrokes.
+neither get one more route before they are given up on: the span Tiro itself
+typed is selected and the corrected sentence is typed over it. That route uses
+the caret's text pattern, and it is guarded twice — the characters behind the
+caret are compared with what this session dictated, and the selection the
+application reports holding is compared again — so it can only ever remove text
+Tiro wrote. A target that fails either comparison is left exactly as typed.
+Tiro never borrows the clipboard, in this route or any other.
 
 Exactly one punctuation authority acts per session, decided when dictation
-turns on: if the target supports the one-shot rewrite, the punctuation model
-owns the FINAL form, applied once at stop; if the target does not support it —
-or the capability cannot be established within 700 ms, since accessibility
-queries into a broken provider can hang — the speech model's own punctuation
-stands as typed and no polish pass runs. In both modes the live text carries
+turns on: if the target supports a rewrite — the one-shot replace or the
+guarded retype — the punctuation model owns the FINAL form, applied once at
+stop; if it supports neither — or the capability cannot be established within
+700 ms, since accessibility queries into a broken provider can hang — the speech
+model's own punctuation stands as typed and no polish pass runs. Excluding an
+application from polish is a decision Tiro has to be able to justify in the log
+with the specific test that failed, not with a guess about the toolkit. In both modes the live text carries
 exactly what the speech model dictated: nothing is stripped on the way in, so
 a rewrite that later fails can never leave punctuation lost. The capability
 check runs beside dictation, never before it — a stop waits for its verdict —
@@ -835,6 +842,14 @@ Scenario: Segment spacing
   When the next segment starts with a letter
   Then exactly one space separates them
   And no trailing space is added at the end of the session
+
+Scenario: A new session is never glued to the text already in the document
+  Given the document ends with a full stop and Tiro has no memory of typing it
+    (a restarted Tiro, or text the user typed by hand)
+  When the user dictates the next sentence into the same document
+  Then one space separates the full stop from the new sentence's first word
+  And a document that is empty receives no leading space
+  And the same session that follows one in the same window keeps its single space
 ```
 
 ### Feature: Microphone selection
@@ -1061,6 +1076,24 @@ Scenario: An unsupported target keeps its text and gains its period
   Then the dictated text remains exactly as injected apart from the closing period
   And the log records "polish: target does not support one-shot replace"
 
+Scenario: An application that refuses every programmatic replace is still polished
+  Given Polish is enabled
+  And the target refuses EM_REPLACESEL and ignores a UIA value write
+  When the session ends and the punctuation model returns a corrected sentence
+  Then Tiro selects exactly the span this session typed and types the corrected sentence over it
+  And the read-back confirms the corrected sentence is the text now on screen
+  And no clipboard was touched and no other text in the field changed
+  And the log names the route: "via retype"
+
+Scenario: A moved caret stops the retype before it can delete anything
+  Given Polish is enabled and the target accepts no programmatic replace
+  And the caret has moved, or the text behind it is not what this session typed
+  When the rewrite is attempted
+  Then nothing is selected and nothing is deleted
+  And the text stays exactly as dictated
+  And the log names the test that failed (retype:span-mismatch, retype:select-refused,
+    retype:selection-not-held or retype:no-selection)
+
 Scenario: A supported target silences nothing and rewrites once
   Given punctuation is enabled and ready
   And the target supports the one-shot rewrite
@@ -1173,6 +1206,12 @@ Scenario: Baseline dictation in every daily application
   Then each application receives the spoken sentence as typed, with no polish
   And each application is recorded PASS or FAIL on its own
   And the suite exits non-zero if any basic run did not pass
+
+Scenario: A glued sentence fails the run
+  Given the suite reads the target back after a session
+  When the sentence the session typed sits in the document with no separator in front of it
+  Then the run is reported FAIL_SEAM rather than PASS
+  And the read-back text stays in the report, so the seam is visible
 
 Scenario: The polish pass is an inventory, never a gate
   Given the same applications are open

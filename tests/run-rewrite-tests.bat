@@ -40,8 +40,10 @@ echo === 2/3  Chromium textarea (UIA ValuePattern) =============================
 start "" "%CHROME%" --user-data-dir="%PROFILE%" --no-first-run --no-default-browser-check ^
   --disable-sync --disable-features=Translate --window-size=920,560 --window-position=300,150 ^
   --app="%PAGE%?mode=ta"
-rem The page focuses its own control; give the cold profile time to paint.
-ping -n 6 127.0.0.1 >nul
+rem The page focuses its own control. The profile is deleted at the top of every run, so
+rem a cold Chrome needs well over the old 5 s before the control is focusable: measuring
+rem on this machine, 5 s produced "no-value" failures that had nothing to do with the rewrite.
+ping -n 15 127.0.0.1 >nul
 "%EXE%" --debug --uia-rewrite
 if errorlevel 1 ( echo TEST 2: FAIL & set "FAILED=1" ) else ( echo TEST 2: PASS )
 call %KILLCMD%
@@ -51,7 +53,7 @@ echo === 3/3  Chromium contenteditable (must stay exactly as typed) ============
 start "" "%CHROME%" --user-data-dir="%PROFILE%" --no-first-run --no-default-browser-check ^
   --disable-sync --disable-features=Translate --window-size=920,560 --window-position=300,150 ^
   --app="%PAGE%?mode=ce"
-ping -n 6 127.0.0.1 >nul
+ping -n 15 127.0.0.1 >nul
 set "TIRO_UIA_EXPECT=raw"
 "%EXE%" --debug --uia-rewrite
 set "TIRO_UIA_EXPECT="
