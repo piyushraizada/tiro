@@ -17,10 +17,12 @@
 #define IDM_EXIT       40001
 #define IDM_ABOUT      40002
 #define IDM_HOTKEY     40003
-#define IDM_EYE        40004
-#define IDM_POLISH     40005
-#define IDM_STARTUP    40006
-#define IDM_RESTART    40007
+#define IDM_EYE           40004
+#define IDM_POLISH_OFF    40005
+#define IDM_STARTUP       40006
+#define IDM_RESTART       40007
+#define IDM_POLISH_PATCH  40008
+#define IDM_POLISH_STREAM 40009
 #define IDM_MIC_DEFAULT 40100
 #define IDM_MIC_FIRST  40101
 #define IDM_MIC_LAST   40200

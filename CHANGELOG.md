@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.2.0
+
+* **Two ways to punctuate, chosen from the tray menu.** Right-clicking the tray
+  icon now opens a **Punctuation** submenu with **Off (Speech Model Only)**,
+  **Polish at Stop (In-Place Patch)** (the default when polish is enabled), and
+  **Polish While Speaking (Lookbehind)**, switching cleanly on your next
+  dictation without needing a restart.
+* **No more full-sentence flash when polishing at stop.** In-place polish now
+  compares what was typed against the finished sentence and touches only the
+  punctuation marks and capital letters that actually changed, without
+  highlighting or wiping out your paragraph on screen, and makes sure a finished
+  dictation closes with a sentence mark.
+* **Lookbehind polish types strictly forward in every app.** When **Polish While
+  Speaking (Lookbehind)** is selected, Tiro holds a short four-word window in
+  memory and punctuates words *before* they reach the window, so the cursor
+  never steps backward and punctuation polish works even in editors and
+  terminals that expose no accessibility text model.
+* **Updated About credits.** Added attribution for Gemini 4 Carbon alongside
+  Hermes Agent, Qwen and DeepSeek.
+
 ## 1.1.3
 
 * **The listening eye opens on quiet microphones.** A low-gain microphone, or

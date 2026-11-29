@@ -53,10 +53,11 @@ Right-click the icon     opens the menu:
                            left-clicking the icon).
   Disable Eyeball          tick to hide the eyeball pop-up while you
     Animation              speak; untick to bring it back.
-  Disable Punctuation      tick to turn off the optional AI sentence-
-                           polish pass described below (applies after a
-                           restart). Ticked is the default - out of the box
-                           this pass is off.
+  Punctuation              choose how punctuation is handled (applies on
+                           your next dictation, no restart needed):
+                             - Off (Speech Model Only) [default]
+                             - Polish at Stop (In-Place Patch)
+                             - Polish While Speaking (Lookbehind)
   Enable at Startup        start Tiro automatically when Windows starts.
   Restart                  relaunch Tiro with your latest settings.
   About                    version, credits and license details.
@@ -95,16 +96,19 @@ exactly as the model hears it, and everything
 else works normally - the difference is only the full-sentence rewrite. And
 if the switch is on but the files are missing, Tiro
 says exactly that instead of going quiet.
-It is OFF by default. To try it: right-click the tray icon,
-un-tick "Disable Punctuation", and restart Tiro - it will confirm that on
-the spot, because it never interrupts a dictation mid-sentence. When armed,
-the moment you stop dictating, Tiro turns the words you just spoke into
-their finished form in one seamless step: no clipboard, nothing visibly
-selected, and the cursor stays right where you left it so you can keep
-dictating. Where an application does not accept that seamless replacement,
-your text keeps the punctuation you spoke as-is, and Tiro still closes the
-sentence for you. Un-ticking the menu item is not needed - ticking
-"Disable Punctuation" again turns the pass off, from the next start.
+It is OFF by default. To try it: right-click the tray icon, open
+"Punctuation", and pick one of the two polish behaviours (your choice takes
+effect on the very next dictation - no restart required):
+  - Polish at Stop (In-Place Patch): words appear immediately as you speak,
+    and when you stop dictating Tiro patches only the punctuation marks and
+    capital letters that changed, without highlighting or wiping the sentence
+    and without touching the clipboard.
+  - Polish While Speaking (Lookbehind): Tiro holds a short four-word window in
+    memory and punctuates words before typing them, so the cursor only ever
+    moves forward and polish works in every application (including terminals
+    and plain code editors).
+Choosing "Off (Speech Model Only)" returns to the speech model's own
+punctuation from the next dictation.
 
 Notifications (an error, an instruction) appear for five seconds and dismiss
 themselves.

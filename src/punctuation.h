@@ -13,6 +13,7 @@
 
 #pragma once
 #include <string>
+#include <vector>
 
 namespace punct {
 
@@ -20,6 +21,11 @@ namespace punct {
 // logFn receives status lines; may be called from a background thread.
 bool Init(const std::wstring& modelDir, void (*logFn)(const wchar_t*), int threads = 1);
 bool Ready();
+
+// Split `text` into the exact whitespace-delimited words `Polish` operates on (marks stripped
+// except digit-internal '.' / ',' / ':', whitespace collapsed). Fast (no model call) and 1-to-1
+// aligned with space-split `Polish(text)` output.
+void PreprocessWords(const std::wstring& text, std::vector<std::wstring>& words);
 
 // Full polish: strip existing marks, restore punctuation, capitalize sentences.
 // Returns empty string if not Ready or on internal failure (caller keeps raw text).

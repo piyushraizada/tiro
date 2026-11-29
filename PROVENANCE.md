@@ -81,7 +81,7 @@ Model source: <https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b>
 
 ```bash
 git ls-files | sed 's/.*\.//' | sort | uniq -c | sort -rn     # what kinds of files ship
-python -c "import zipfile;[print(n) for n in zipfile.ZipFile('build/Tiro-1.1.3-win64.zip').namelist()]"
+python -c "import zipfile;[print(n) for n in zipfile.ZipFile('build/Tiro-1.2.0-win64.zip').namelist()]"
 git grep -niE '<character>|<film>|<studio>|<brand>' -- . ':!third_party/*.tar.xz'   # expect nothing
 strings bin/Release/Tiro.exe | grep -iE 'https?://|copyright' | sort -u             # foreign code inside
 ```

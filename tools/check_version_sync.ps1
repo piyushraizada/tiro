@@ -10,7 +10,7 @@
   Exit 0 = everything agrees, 1 = at least one place disagrees (each is named).
 
   Run it on its own while preparing a release:
-      powershell -NoProfile -ExecutionPolicy Bypass -File tools\check_version_sync.ps1 -Version 1.1.3
+      powershell -NoProfile -ExecutionPolicy Bypass -File tools\check_version_sync.ps1 -Version 1.2.0
 #>
 param([Parameter(Mandatory = $true)][string]$Version)
 

@@ -580,6 +580,23 @@ static std::wstring Preprocess(const std::wstring& raw)
     return o;
 }
 
+void PreprocessWords(const std::wstring& text, std::vector<std::wstring>& words)
+{
+    words.clear();
+    std::wstring proc = Preprocess(text);
+    if (proc.empty()) return;
+    size_t i = 0;
+    while (i < proc.size()) {
+        size_t sp = proc.find(L' ', i);
+        if (sp == std::wstring::npos) {
+            words.push_back(proc.substr(i));
+            break;
+        }
+        if (sp > i) words.push_back(proc.substr(i, sp - i));
+        i = sp + 1;
+    }
+}
+
 static std::wstring Capitalize(const std::wstring& s)
 {
     std::wstring o = s;

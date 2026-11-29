@@ -1,8 +1,8 @@
 # Tiro — Real-Time Dictation for Windows
 
-**Version 1.1.3**
+**Version 1.2.0**
 
-This is the specification for Tiro 1.1.3 as built and shipped. Every number and
+This is the specification for Tiro 1.2.0 as built and shipped. Every number and
 behaviour below is taken from the implementation (`src/main.cpp`,
 `src/punctuation.cpp`), and every requirement has at least one scenario in §7.
 
@@ -39,7 +39,7 @@ recognition, Unicode injection, microphone and model selection, a configurable
 hotkey, optional Startup registration, an optional punctuation rewrite, and the
 diagnostics needed to support all of it.
 
-### 2.2 Out of scope for 1.1.3
+### 2.2 Out of scope for 1.2.0
 
 - Remote Desktop, session switching, resume-from-sleep recovery.
 - Following the Windows default capture device *while* listening (§5.1.5).
@@ -120,7 +120,7 @@ folders copied while the app runs appear without a restart.
 | 3 | *separator* | |
 | 4 | **Configure Hotkey…** | Opens §3.5. |
 | 5 | **Disable Eyeball Animation** | Checked when the eyeball is off; applies immediately, hiding a visible pop-up. |
-| 6 | **Disable Punctuation** | Checked when the rewrite is off (default). Clicking only records intent for the next start, and says so. |
+| 6 | **Punctuation ▸** | Submenu with **Off (Speech Model Only)** (checked when `Polish=0`, fresh-install default), **Polish at Stop (In-Place Patch)** (`Polish=1, PolishStyle=0`, default when polish is enabled), and **Polish While Speaking (Lookbehind)** (`Polish=1, PolishStyle=1`). Applies on the next dictation session without a restart; lazily starts loading `models\punctuation` when first enabled. |
 | 7 | **Enable at Startup** | Checked while `%APPDATA%\…\Startup\Tiro.lnk` exists, re-derived from the file each time the menu opens. |
 | 8 | *separator* | |
 | 9 | **Restart** | Hands off to a fresh process and exits (§5.8.4). |
@@ -136,11 +136,11 @@ Modal, centred, opened from the menu or `--debug --about`; it ends dictation
 first. Contents:
 
 ```
-Tiro 1.1.3 (<commit hash>)
+Tiro 1.2.0 (<commit hash>)
 
 Author:     Piyush Raizada
-Vibe coded with Hermes Agent (Nous Research), Qwen/Qwen3.8-Flash-Next
-and deepseek-ai/DeepSeek-V4.1-Flash-1017
+Vibe coded with Hermes Agent (Nous Research), Qwen/Qwen3.8-Flash-Next,
+deepseek-ai/DeepSeek-V4.1-Flash-1017 and Gemini 4 Carbon
 
 Log file:
 <full path to app.log>
@@ -386,7 +386,7 @@ dialog instead of toggling dictation.
 ### 5.7 FR-7 Configuration
 
 All settings are values under `HKCU\Software\Tiro`. The application writes only
-six of them.
+seven of them.
 
 | Value | Type | Default | Written by | Meaning |
 |---|---|---|---|---|
@@ -395,7 +395,8 @@ six of them.
 | `HotkeyMods` | REG_DWORD | `3` (Ctrl+Alt) | hotkey dialog | Modifier mask |
 | `HotkeyVk` | REG_DWORD | `32` (Space) | hotkey dialog | Virtual key; 0 = no global hotkey |
 | `ShowEye` | REG_DWORD | `1` | tray toggle | 0 disables the eyeball entirely |
-| `Polish` | REG_DWORD | `0` | tray toggle | 1 enables the rewrite at the next start |
+| `Polish` | REG_DWORD | `0` | tray Punctuation menu | 1 enables punctuation polish from the next dictation |
+| `PolishStyle` | REG_DWORD | `0` | tray Punctuation menu | 0 = Polish at Stop (In-Place Patch, default); 1 = Polish While Speaking (Lookbehind) |
 
 Read-only tuning values (no UI exposes them): `LogText` 0, `RecordWav` 0,
 `PinCores` 1, `Threads` 0 (→1), `PolishThreads` 1, `SilenceRmsPct` 1 (→0.01
@@ -585,12 +586,28 @@ ripples) that re-arms on speech down to quiet mics while staying shut in hum.
 
 ### 6.7 Optional punctuation rewrite
 
-Off by default; the switch is restart-scoped so it can never fire mid-session.
-With `Polish=1`, a second ONNX model at `models\punctuation\`
+Off by default (`Polish=0`); choosing a mode under **Punctuation ▸** latches at
+the start of the next dictation session so an utterance in flight is never
+interrupted. With `Polish=1`, a second ONNX model at `models\punctuation\`
 (`tokenizer.json`, `config.json` containing `id2label`, and
-`model_quantized.onnx`) is loaded on a background thread at startup. At a
-**user** stop only, the session text is rewritten in process — punctuation
-restored at word ends, sentence starts capitalised, standalone "i" → "I",
+`model_quantized.onnx`) is loaded on a background thread at startup (or lazily
+when first selected in the tray menu). Two behaviours are selectable:
+
+- **Polish While Speaking (Lookbehind, `PolishStyle=1`):** During live speech,
+  ASR tokens accumulate in memory with a 4-word lookbehind window (relaxing to
+  1 held word on a ~1 s speech pause so mid-thought pauses do not commit a
+  premature period, and flushing completely with a guaranteed closing mark at a
+  **user** stop). Each committed prefix is punctuated and capitalised in memory
+  by `punct::Polish` over the session context before keystrokes ever enter the
+  target window, so every keystroke moves strictly forward with zero selection,
+  deletion, or UIA read-back, working in every Windows application (including
+  Scintilla and terminals).
+
+- **Polish at Stop (In-Place Patch, `PolishStyle=0`, default when `Polish=1`):**
+  Words stream immediately as the speech model hears them. At a **user** stop
+  only, the session text is rewritten in process — punctuation
+restored at word ends (with a guaranteed closing mark when the final word ends
+bare), sentence starts capitalised, standalone "i" → "I",
 whitespace collapsed, 400-token windows with 50-token overlap — and the target is
 updated in one act: for classic `EDIT`/`RichEdit` controls, `EM_EXSETSEL` plus
 `EM_REPLACESEL` are queued back-to-back with redraw suspended, so the control
@@ -612,22 +629,22 @@ or rich-text `contenteditable` surface, or an element that previously swallowed
 `SetValue`) is never retried and skips whole-value writes immediately so rich
 formatting such as `@mentions` and links is never flattened.
 Targets matching
-neither get one more route before they are given up on: the span Tiro itself
-typed is selected and the corrected sentence is typed over it. That route uses
-the caret's text pattern when the surface honours programmatic selection —
-collapsing the caret range onto its end first, clamping to the focused element's
-`DocumentRange`, and treating HTML non-breaking space (`U+00A0`) as equivalent
-to `U+0020` while ignoring zero-width DOM fillers (`U+200B`–`U+200D`, `U+FEFF`)
-— guarded twice by comparing the characters behind the caret and the held
-selection against what this session dictated. When a surface exposes its active
-line through `EditContext`/`ValuePattern` while ignoring DOM selection changes
-without a screen reader (Visual Studio Code's editors and chat input), or when
-a `contenteditable` host drops programmatic `Select()` after the span behind the
-caret was already confirmed (Microsoft Teams WebView2), Tiro verifies the
-focused element's text ends with (or uniquely holds) the dictated span, confirms
-all modifier keys are released, selects the dictated code points with batched
-`Shift+Left` keystrokes, and types the corrected sentence (matched to the
-selected span's leading/trailing whitespace) over it. Terminal PTY helper sinks
+neither get one more route before they are given up on: after confirming the
+exact characters behind the caret match what this session dictated (collapsing
+the caret range onto its end first, clamping to the focused element's
+`DocumentRange`, and treating HTML non-breaking space `U+00A0` as equivalent to
+`U+0020` while ignoring zero-width DOM fillers `U+200B`–`U+200D`, `U+FEFF`), Tiro
+diffs the verified span against the polished sentence into minimal edit hunks.
+When only punctuation or casing tweaks differ within a single-line BMP span at
+the caret, Tiro patches just those hunks right-to-left via batched
+collapsed-caret keystrokes (`Left`, `Backspace`, Unicode, `Right` — `via surgical`
+in the log, never painting a selection highlight or wiping the paragraph). When
+a shifted caret, zero-width DOM filler, or broad rewrite requires range
+selection, Tiro skips the unchanged common prefix so only the altered tail is
+selected (via `TextPattern` `Select()` guarded by reading the held selection
+back, or via `Shift+Left` on `EditContext` / WebView2 surfaces after confirming
+all modifier keys are released) and emits the replacement in a batched
+`SendInput` burst (`via retype`). Terminal PTY helper sinks
 (`xterm`) are excluded from rewrite.
 Because a surface may put a mark of its own after the dictated span — a period
 its own model streamed last — the text-pattern span is sought not only at the caret but
@@ -1089,11 +1106,19 @@ Scenario: Off by default
   When the user dictates a sentence
   Then the model's own punctuation is typed and nothing is rewritten
 
-Scenario: Enabling is restart-scoped
-  Given "Disable Punctuation" is ticked
-  When the user unticks it
-  Then the notification reads "Punctuation will be enabled after Tiro is restarted."
-  And nothing changes in this session
+Scenario: Switching punctuation mode applies on the next dictation
+  Given "Off (Speech Model Only)" is checked under Punctuation
+  When the user chooses "Polish at Stop (In-Place Patch)" or "Polish While Speaking (Lookbehind)"
+  Then the choice is stored in HKCU\Software\Tiro and models\punctuation begins loading if not yet loaded
+  And any dictation currently in progress finishes under its original mode
+  And the next dictation session uses the newly selected punctuation mode without restarting Tiro
+
+Scenario: Lookbehind polish streams strictly forward in any application
+  Given "Polish While Speaking (Lookbehind)" is selected and ready
+  When the user dictates a multi-clause sentence and stops with the hotkey
+  Then words stream forward roughly four words behind the voice with commas and capitals already in place
+  And no selection highlight, Backspace, or backward cursor movement ever occurs
+  And the final words flush at stop with a closing sentence mark even in applications with no UIA text model
 
 Scenario: Model absent
   Given Polish is enabled but models\punctuation is missing

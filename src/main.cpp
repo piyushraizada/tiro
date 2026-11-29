@@ -1,5 +1,5 @@
 // Tiro - Windows dictation app. Layer 1: tray shell, state machine, menu, dialogs.
-// Spec: requirements_and_bdd.md (version 1.1.3).
+// Spec: requirements_and_bdd.md (version 1.2.0).
 
 #include <windows.h>
 #include <shellapi.h>
@@ -40,7 +40,7 @@
 #pragma comment(lib, "uiautomationcore.lib")
 
 static const wchar_t* kAppName    = L"Tiro";
-static const wchar_t* kAppVersion = L"1.1.3";
+static const wchar_t* kAppVersion = L"1.2.0";
 // A build's true identity is the commit it was compiled from. build_release.bat stamps it
 // into src/gitver.h (generated, ignored) before every build; dirty trees get a -dirty tail.
 // Rebuilding from the same commit always yields the same string - which a build counter never could.
@@ -582,9 +582,18 @@ static int          g_suiteWaitTicks = 0;   // extra poll ticks while drain/poli
 // being guessed at later. Values: element, patterns, selection, splice, settle.
 static const wchar_t* g_rewriteStage = L"none";
 static HRESULT g_rewriteHr = S_OK;
+enum PolishMode {
+    kPolishOff    = 0,   // speech model's own punctuation + closing period
+    kPolishPatch  = 1,   // default when polish is on: stream live, surgical in-place patch at stop
+    kPolishStream = 2    // lookbehind pre-polish: punctuate in memory before typing forward
+};
 static bool g_polishEnabled = false;
+static std::atomic<int> g_activePolishMode{ kPolishOff };     // latched per session at TurnOn / --live
+static std::atomic<bool> g_polishInitStarted{ false };        // one-shot guard for PolishInitThread
 static std::atomic<bool> g_sessionPolish{ false };   // this session relies on the punctuation model
 static std::atomic<bool> g_probePending{ false };    // capability probe running in the background
+static PolishMode ReadRegistryPolishMode();
+static void EnsurePolishInit();
 // Written by the engine thread when it queues a delta and cleared by the UI at turn-on and at
 // stop, so it must be atomic: a torn read here used to be able to suppress the separating space
 // between two utterances.
@@ -886,6 +895,12 @@ static void TurnOn()
     // across the seam, so when resuming in the SAME window the remembered last
     // typed character stands in for it; a different window starts fresh.
     g_uttStarted = false;
+    {
+        const PolishMode pm = ReadRegistryPolishMode();
+        g_activePolishMode = pm;
+        g_polishEnabled = (pm != kPolishOff);
+        if (g_polishEnabled) EnsurePolishInit();
+    }
     // Neither the separator query nor the capability probe may delay the microphone or
     // run UIA from the STA UI thread: accessibility into an Electron or WebView2 window
     // can block for hundreds of milliseconds, and every one of those milliseconds would
@@ -900,7 +915,9 @@ static void TurnOn()
             delete ctx;
             PrimeSessionSeparator(g.target);
             g_probePending = false;
-            g_sessionPolish = g_polishEnabled && TargetSupportsPolish(g.target);
+            const int pm = g_activePolishMode.load();
+            g_sessionPolish = (pm == kPolishStream) ||
+                              (pm == kPolishPatch && TargetSupportsPolish(g.target));
         }
     }
     SetState(kOn);
@@ -1462,6 +1479,147 @@ struct Segmenter {
 // text to type, which is how words appear while the user is still speaking instead of after a
 // pause - and it means no clause is ever decoded with the decoder's context thrown away.
 static std::string g_typed;          // handed to the injector for this utterance
+
+// ---- In-memory lookbehind pre-polish state (kPolishStream mode) --------------
+// When the user selects "Polish While Speaking (Lookbehind)", Tiro holds a short 4-word
+// lookbehind window in memory (relaxing to 1 word on a ~1 s pause and 0 words at user
+// stop), runs punct::Polish over the session context, and emits already-punctuated words
+// strictly forward. Zero selection, zero deletion, zero backward cursor movement, and
+// works in every application including terminals and Scintilla.
+static std::mutex g_streamPolMu;
+static std::wstring g_streamRaw;
+static size_t g_committedWords = 0;
+static size_t g_lastPolishedWords = 0;
+static bool g_prevEndedSent = true;
+static std::atomic<ULONGLONG> g_lastStreamDeltaAt{ 0 };
+
+static void ResetStreamPolish()
+{
+    std::lock_guard<std::mutex> lk(g_streamPolMu);
+    g_streamRaw.clear();
+    g_committedWords = 0;
+    g_lastPolishedWords = 0;
+    g_prevEndedSent = true;
+    g_lastStreamDeltaAt = 0;
+}
+
+static void SplitSpaceTokens(const std::wstring& s, std::vector<std::wstring>& out)
+{
+    out.clear();
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && s[i] == L' ') ++i;
+        if (i >= s.size()) break;
+        size_t sp = s.find(L' ', i);
+        if (sp == std::wstring::npos) {
+            out.push_back(s.substr(i));
+            break;
+        }
+        out.push_back(s.substr(i, sp - i));
+        i = sp + 1;
+    }
+}
+
+static void AdvanceStreamPolish(size_t holdWords, bool sessionEnd)
+{
+    std::wstring rawSnap;
+    size_t committed = 0;
+    size_t lastPolCount = 0;
+    bool prevEnd = true;
+    {
+        std::lock_guard<std::mutex> lk(g_streamPolMu);
+        if (g_streamRaw.empty()) return;
+        rawSnap = g_streamRaw;
+        committed = g_committedWords;
+        lastPolCount = g_lastPolishedWords;
+        prevEnd = g_prevEndedSent;
+    }
+
+    std::vector<std::wstring> procWords;
+    punct::PreprocessWords(rawSnap, procWords);
+    const size_t total = procWords.size();
+    const size_t need = sessionEnd ? (committed + 1) : (committed + holdWords + 1);
+    if (total < need) return;
+    if (!sessionEnd && holdWords >= 4 && total == lastPolCount) return;
+
+    if (!punct::Ready() && !sessionEnd && g_polishLoading) return;
+
+    const size_t targetEnd = sessionEnd ? total : (total - holdWords);
+    ULONGLONG t0 = GetTickCount64();
+    std::wstring pol;
+    if (punct::Ready()) {
+        try { pol = punct::Polish(rawSnap); } catch (...) { pol.clear(); }
+    }
+    ULONGLONG dt = GetTickCount64() - t0;
+
+    std::vector<std::wstring> polWords;
+    if (!pol.empty()) SplitSpaceTokens(pol, polWords);
+    const bool usePol = (polWords.size() == total);
+    const std::vector<std::wstring>& srcWords = usePol ? polWords : procWords;
+
+    std::wstring emit;
+    for (size_t k = committed; k < targetEnd; ++k) {
+        std::wstring w = srcWords[k];
+        if (w.empty()) continue;
+        if (prevEnd) {
+            for (wchar_t& ch : w)
+                if (iswalpha(ch)) { ch = (wchar_t)towupper(ch); break; }
+        } else if (usePol && k < procWords.size() && !procWords[k].empty() &&
+                   procWords[k][0] >= L'a' && procWords[k][0] <= L'z') {
+            const std::wstring& pw = procWords[k];
+            const bool isPronounI = (pw == L"i") ||
+                                    (pw.size() >= 2 && pw[0] == L'i' && pw[1] == L'\'');
+            if (!isPronounI && w[0] >= L'A' && w[0] <= L'Z')
+                w[0] = procWords[k][0];
+        }
+        if (sessionEnd && k + 1 == targetEnd && iswalnum(w.back()))
+            w.push_back(L'.');
+
+        const wchar_t tail = w.back();
+        prevEnd = (tail == L'.' || tail == L'!' || tail == L'?');
+        if (!emit.empty()) emit.push_back(L' ');
+        emit += w;
+    }
+
+    if (committed == 0) {
+        for (ULONGLONG pw = GetTickCount64() + 250; g_probePending && GetTickCount64() < pw; )
+            Sleep(15);
+    }
+
+    if (!emit.empty()) {
+        QueueInject(emit, true);
+        g_uttStarted = true;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(g_streamPolMu);
+        if (!g_streamRaw.empty()) {
+            g_committedWords = targetEnd;
+            g_lastPolishedWords = total;
+            g_prevEndedSent = prevEnd;
+            if (total > 120 && g_committedWords > 60) {
+                const size_t drop = 40;
+                std::wstring trimmed;
+                for (size_t k = drop; k < procWords.size(); ++k) {
+                    if (!trimmed.empty()) trimmed.push_back(L' ');
+                    trimmed += procWords[k];
+                }
+                g_streamRaw.swap(trimmed);
+                g_committedWords -= drop;
+                g_lastPolishedWords -= drop;
+            }
+        }
+    }
+
+    if (sessionEnd) {
+        wchar_t b[160];
+        swprintf_s(b, L"polish: pre-polished %zu/%zu tail words in %llu ms (%ls)",
+                   targetEnd - committed, total, (unsigned long long)dt,
+                   usePol ? L"model" : L"fallback");
+        Log(L"INFO", b);
+    }
+}
+
 // Turning dictation on must not cold-start the model. The stream is resident, and a reset here
 // threw away the left context it had already paid for, so the first half-second of every session
 // after the first decoded into nothing. Instead, mark where the running text currently ends:
@@ -1473,6 +1631,7 @@ static std::string g_typed;          // handed to the injector for this utteranc
 // the mark instead and waits, bounded, for the engine to make it - see TurnOn.
 static void MarkSessionBoundary()
 {
+    ResetStreamPolish();
     if (!g_engine.rec || !g_engine.stream) { g_engine.cutTyped = 0; return; }
     const SherpaOnnxOnlineRecognizerResult* r =
         SherpaOnnxGetOnlineStreamResult(g_engine.rec, g_engine.stream);
@@ -1483,9 +1642,8 @@ static void MarkSessionBoundary()
     g_engine.cutTyped = t.size();
 }
 
-// What the decoder hears is what gets typed: no middleware sits between the recogniser and
-// the injector. Nemotron punctuates natively, and the optional polish model is the only
-// rewriting pass.
+// In Off and Polish-at-Stop modes, raw model output goes straight to the target; in
+// Polish-While-Speaking mode, raw text accumulates in g_streamRaw for lookbehind pre-polish.
 static void DeliverStreamDelta()
 {
     if (!g_engine.rec || !g_engine.stream) return;
@@ -1508,8 +1666,12 @@ static void DeliverStreamDelta()
     std::string raw = cur.substr(g_typed.size());
     g_typed = cur;
     if (raw.empty()) return;
-    // Raw model output goes straight to the target. Nemotron punctuates natively;
-    // the deterministic middleware that once sat here was removed for the first release.
+    if (g_activePolishMode.load(std::memory_order_relaxed) == kPolishStream) {
+        std::lock_guard<std::mutex> lk(g_streamPolMu);
+        g_streamRaw += Utf8ToWide(raw);
+        g_lastStreamDeltaAt.store(GetTickCount64(), std::memory_order_relaxed);
+        return;
+    }
     QueueInject(Utf8ToWide(raw), !g_uttStarted);   // one space between utterances, none inside one
     g_uttStarted = true;
 }
@@ -1748,6 +1910,9 @@ static DWORD WINAPI EngineThread(LPVOID)
                 SherpaOnnxDecodeOnlineStream(g_engine.rec, g_engine.stream);
 
             DeliverStreamDelta();
+            if (g_activePolishMode.load(std::memory_order_relaxed) == kPolishStream &&
+                !drainDone && !g_engine.drain)
+                AdvanceStreamPolish(seg.silenceRun >= 16000 ? 1 : 4, false);
 
             // The energy boundary closes a log segment. Nothing is reset, so nothing is dropped
             // and the next burst starts warm. Deliver first: the words just spoken must be typed
@@ -1758,6 +1923,9 @@ static DWORD WINAPI EngineThread(LPVOID)
 
             if (cut) {
                 DeliverStreamDelta();
+                if (g_activePolishMode.load(std::memory_order_relaxed) == kPolishStream &&
+                    !drainDone && !g_engine.drain)
+                    AdvanceStreamPolish(1, false);
                 if (g_typed.size() > cutTyped) {
                     std::string segText = g_typed.substr(cutTyped);
                     double secs = (double)g_engine.samplesSinceCut / 16000.0;
@@ -1776,7 +1944,26 @@ static DWORD WINAPI EngineThread(LPVOID)
             }
         }
 
+        if (g_activePolishMode.load(std::memory_order_relaxed) == kPolishStream &&
+            !drainDone && !g_engine.drain && g.state == kOn) {
+            ULONGLONG lastD = g_lastStreamDeltaAt.load(std::memory_order_relaxed);
+            if (lastD && GetTickCount64() - lastD >= 950)
+                AdvanceStreamPolish(1, false);
+        }
+
         if (drainDone) {
+            const int drainMode = g_activePolishMode.load();
+            if (drainMode == kPolishStream) {
+                for (ULONGLONG w0 = GetTickCount64();
+                     !punct::Ready() && g_polishLoading && !g_polishCancel && g.state != kOn &&
+                     GetTickCount64() - w0 < 8000; ) {
+                    Sleep(50);
+                }
+                AdvanceStreamPolish(0, true);
+                ResetStreamPolish();
+                g_suitePolished = true;
+                drainPolish = false;
+            }
             // The drain is only over once the words are actually IN the document.
             // Wait (bounded) for the injector to finish - queue empty and nothing mid-SendInput -
             // then stop accepting drain-time injection and arm the polish pass, which rewrites
@@ -1795,51 +1982,35 @@ static DWORD WINAPI EngineThread(LPVOID)
                 }
                 Sleep(20);
             }
-            // Speech-mode contract: stopping dictation means a sentence ended
-            // somewhere the user heard one. When the last character typed was a
-            // word character, the sentence is owed its closing period. This goes
-            // through the injector while the drain is still active (after it
-            // releases, the injector refuses all text by design), and the drain
-            // stays open until the period is actually in the document.
-            // The mode was decided on the microphone's behalf, possibly still in
-            // flight. Wait for the verdict before choosing which writer closes
-            // the sentence - it cannot outlast the probe's own 700 ms budget.
-            for (ULONGLONG pw = GetTickCount64() + 1500; g_probePending && GetTickCount64() < pw; )
-                Sleep(20);
-            if (g_probePending) Log(L"WARN", L"polish: capability probe still running at stop; assuming speech mode");
-            // "No rewrite route" describes what held UIA focus the instant the key went
-            // down, and that focus is often still travelling - a chat box that has not
-            // taken focus yet answers "no route", and the session silently loses polish
-            // it is perfectly capable of receiving (measured live: the same VS Code box
-            // rewrote minutes earlier). Dictation has stopped now, so the microphone can
-            // no longer be the loser, and the settled focus gets one honest second look.
-            if (g_polishEnabled && !g_sessionPolish && TargetSupportsPolish(g.target)) {
-                g_sessionPolish = true;
-                Log(L"INFO", L"polish mode: punctuation model (capability re-checked once the mic closed)");
-            }
-            // A stop that beat the probe armed the drain with the provisional
-            // answer; re-read the verdict now that the wait is over, so a
-            // supported target never loses its rewrite to a stopwatch.
-            if (g_polishEnabled && g_sessionPolish) drainPolish = true;
-            if (!g_sessionPolish && g_uttStarted) {
-                wchar_t last = 0;
-                { std::lock_guard<std::mutex> il(g_injectMu); last = g_lastInjected; }
-                if (ClosingPeriodOwed(g.target, last)) {
-                    QueueInject(L".", false);
-                    Log(L"INFO", L"session end: closing period added");
-                    ULONGLONG pl = GetTickCount64() + 800;
-                    for (;;) {
-                        bool idle = false;
-                        { std::lock_guard<std::mutex> il(g_injectMu); idle = g_injectQ.empty(); }
-                        {
-                            std::lock_guard<std::mutex> pl2(g_polishMu);
-                            if (idle && !g_delivering) break;
+            if (drainMode != kPolishStream) {
+                for (ULONGLONG pw = GetTickCount64() + 1500; g_probePending && GetTickCount64() < pw; )
+                    Sleep(20);
+                if (g_probePending) Log(L"WARN", L"polish: capability probe still running at stop; assuming speech mode");
+                if (drainMode == kPolishPatch && !g_sessionPolish && TargetSupportsPolish(g.target)) {
+                    g_sessionPolish = true;
+                    Log(L"INFO", L"polish mode: punctuation model (capability re-checked once the mic closed)");
+                }
+                if (drainMode == kPolishPatch && g_sessionPolish) drainPolish = true;
+                if (!g_sessionPolish && g_uttStarted) {
+                    wchar_t last = 0;
+                    { std::lock_guard<std::mutex> il(g_injectMu); last = g_lastInjected; }
+                    if (ClosingPeriodOwed(g.target, last)) {
+                        QueueInject(L".", false);
+                        Log(L"INFO", L"session end: closing period added");
+                        ULONGLONG pl = GetTickCount64() + 800;
+                        for (;;) {
+                            bool idle = false;
+                            { std::lock_guard<std::mutex> il(g_injectMu); idle = g_injectQ.empty(); }
+                            {
+                                std::lock_guard<std::mutex> pl2(g_polishMu);
+                                if (idle && !g_delivering) break;
+                            }
+                            if (GetTickCount64() > pl) {
+                                Log(L"WARN", L"session end: closing period still queued at drain close");
+                                break;
+                            }
+                            Sleep(20);
                         }
-                        if (GetTickCount64() > pl) {
-                            Log(L"WARN", L"session end: closing period still queued at drain close");
-                            break;
-                        }
-                        Sleep(20);
                     }
                 }
             }
@@ -2192,6 +2363,29 @@ static HWND PickTarget()
 
 static void SendUnicode(const std::wstring& text, int gapMs = 0)
 {
+    if (text.empty()) return;
+    if (gapMs == 0 && text.size() > 1) {
+        size_t pos = 0;
+        while (pos < text.size()) {
+            const size_t chunk = (std::min)(text.size() - pos, (size_t)48);
+            std::vector<INPUT> ins;
+            ins.reserve(chunk * 2);
+            for (size_t i = 0; i < chunk; ++i) {
+                INPUT kd{};
+                kd.type = INPUT_KEYBOARD;
+                kd.ki.wScan = text[pos + i];
+                kd.ki.dwFlags = KEYEVENTF_UNICODE;
+                INPUT ku = kd;
+                ku.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+                ins.push_back(kd);
+                ins.push_back(ku);
+            }
+            SendInput((UINT)ins.size(), ins.data(), sizeof(INPUT));
+            pos += chunk;
+            if (pos < text.size()) Sleep(2);
+        }
+        return;
+    }
     for (wchar_t ch : text) {
         INPUT in[2]{};
         in[0].type = INPUT_KEYBOARD;
@@ -2421,8 +2615,8 @@ static std::wstring AboutText()
     swprintf_s(buf,
         L"%s %s (%s)\r\n\r\n"
         L"Author:     Piyush Raizada\r\n"
-        L"Vibe coded with Hermes Agent (Nous Research), Qwen/Qwen3.8-Flash-Next\r\n"
-        L"and deepseek-ai/DeepSeek-V4.1-Flash-1017\r\n\r\n"
+        L"Vibe coded with Hermes Agent (Nous Research), Qwen/Qwen3.8-Flash-Next,\r\n"
+        L"deepseek-ai/DeepSeek-V4.1-Flash-1017 and Gemini 4 Carbon\r\n\r\n"
         L"Log file:\r\n%s\r\n\r\n"
         L"Speech model:       NVIDIA Nemotron \u2014 NVIDIA Open Model License\r\n"
         L"Punctuation model:  Horizon Labs \u2014 Apache License 2.0 (optional download)\r\n"
@@ -2630,6 +2824,12 @@ static INT_PTR CALLBACK HotkeyProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 
 static void PolishLog(const wchar_t* m) { Log(L"INFO", m); }
 
+static PolishMode ReadRegistryPolishMode()
+{
+    if (RegGetDword(L"Polish", 0) == 0) return kPolishOff;
+    return (RegGetDword(L"PolishStyle", 0) == 1) ? kPolishStream : kPolishPatch;
+}
+
 static DWORD WINAPI PolishInitThread(LPVOID)
 {
     int t = (int)RegGetDword(L"PolishThreads", 1);
@@ -2643,6 +2843,17 @@ static DWORD WINAPI PolishInitThread(LPVOID)
     g_polishLoading = false;
     g_polishCv.notify_all();
     return 0;
+}
+
+static void EnsurePolishInit()
+{
+    bool expected = false;
+    if (g_polishInitStarted.compare_exchange_strong(expected, true)) {
+        g_polishLoading = true;
+        HANDLE pth = CreateThread(nullptr, 0, PolishInitThread, nullptr, 0, nullptr);
+        if (pth) CloseHandle(pth);
+        else { g_polishLoading = false; g_polishInitStarted = false; }
+    }
 }
 
 // ---- Span selection helper ---------------------------------------------------
@@ -3737,6 +3948,193 @@ static void SelectCharsLeft(size_t count)
     Sleep(25);
 }
 
+static void SendInputBatched(const std::vector<INPUT>& ins)
+{
+    if (ins.empty()) return;
+    size_t pos = 0;
+    while (pos < ins.size()) {
+        if (g_polishCancel) return;
+        size_t chunk = (std::min)(ins.size() - pos, (size_t)96);
+        if (chunk > 2 && (chunk & 1)) --chunk;
+        SendInput((UINT)chunk, const_cast<INPUT*>(ins.data() + pos), sizeof(INPUT));
+        pos += chunk;
+        if (pos < ins.size()) Sleep(2);
+    }
+}
+
+static void SendUnicodeBatch(const std::wstring& text)
+{
+    if (text.empty()) return;
+    std::vector<INPUT> ins;
+    ins.reserve(text.size() * 2);
+    for (wchar_t ch : text) {
+        INPUT kd{};
+        kd.type = INPUT_KEYBOARD;
+        kd.ki.wScan = ch;
+        kd.ki.dwFlags = KEYEVENTF_UNICODE;
+        INPUT ku = kd;
+        ku.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+        ins.push_back(kd);
+        ins.push_back(ku);
+    }
+    SendInputBatched(ins);
+}
+
+static bool SameDocChar(wchar_t a, wchar_t b)
+{
+    wchar_t ca = (a == 0x00A0) ? L' ' : a;
+    wchar_t cb = (b == 0x00A0) ? L' ' : b;
+    return ca == cb;
+}
+
+static bool IsBmpNavSafe(const std::wstring& s)
+{
+    for (wchar_t c : s) {
+        if (c < 0x0020) return false;
+        if (c >= 0xD800 && c <= 0xDFFF) return false;
+        if (c >= 0x0300 && c <= 0x036F) return false;
+        if (IsZeroWidth(c)) return false;
+    }
+    return true;
+}
+
+static size_t CommonDocPrefix(const std::wstring& a, const std::wstring& b)
+{
+    const size_t lim = (std::min)(a.size(), b.size());
+    size_t p = 0;
+    while (p < lim && SameDocChar(a[p], b[p])) ++p;
+    return p;
+}
+
+struct EditHunk {
+    size_t pos = 0;
+    size_t delLen = 0;
+    std::wstring ins;
+};
+
+static void BuildEditHunks(const std::wstring& src, const std::wstring& dst,
+                           std::vector<EditHunk>& hunks)
+{
+    hunks.clear();
+    const size_t m = src.size(), n = dst.size();
+    size_t p = CommonDocPrefix(src, dst);
+    size_t s = 0;
+    const size_t maxSuf = (std::min)(m - p, n - p);
+    while (s < maxSuf && SameDocChar(src[m - 1 - s], dst[n - 1 - s])) ++s;
+
+    const size_t mMid = m - p - s;
+    const size_t nMid = n - p - s;
+    if (mMid == 0 && nMid == 0) return;
+    if (mMid == 0) { hunks.push_back({ p, 0, dst.substr(p, nMid) }); return; }
+    if (nMid == 0) { hunks.push_back({ p, mMid, L"" }); return; }
+    if (mMid > 512 || nMid > 512) {
+        hunks.push_back({ p, mMid, dst.substr(p, nMid) });
+        return;
+    }
+
+    const size_t stride = nMid + 1;
+    std::vector<unsigned short> dp((mMid + 1) * stride, 0);
+    for (size_t i = mMid; i-- > 0; ) {
+        for (size_t j = nMid; j-- > 0; ) {
+            if (SameDocChar(src[p + i], dst[p + j]))
+                dp[i * stride + j] = (unsigned short)(dp[(i + 1) * stride + (j + 1)] + 1);
+            else
+                dp[i * stride + j] = (std::max)(dp[(i + 1) * stride + j], dp[i * stride + (j + 1)]);
+        }
+    }
+
+    size_t i = 0, j = 0;
+    while (i < mMid || j < nMid) {
+        if (i < mMid && j < nMid && SameDocChar(src[p + i], dst[p + j])) {
+            ++i; ++j;
+            continue;
+        }
+        const size_t hPos = p + i;
+        size_t del = 0;
+        std::wstring ins;
+        while (i < mMid || j < nMid) {
+            if (i < mMid && j < nMid && SameDocChar(src[p + i], dst[p + j])) break;
+            if (i < mMid && (j == nMid || dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)])) {
+                ++del; ++i;
+            } else {
+                ins.push_back(dst[p + j]); ++j;
+            }
+        }
+        hunks.push_back({ hPos, del, std::move(ins) });
+    }
+}
+
+static bool CanSurgicalPatch(const std::wstring& src, const std::wstring& dst,
+                             const std::vector<EditHunk>& hunks)
+{
+    if (!IsBmpNavSafe(src) || !IsBmpNavSafe(dst)) return false;
+    if (hunks.empty()) return true;
+    if (hunks.size() > 10) return false;
+    size_t totalDel = 0, totalIns = 0;
+    for (const auto& h : hunks) {
+        totalDel += h.delLen;
+        totalIns += h.ins.size();
+    }
+    if (totalDel > 18 || totalIns > 28) return false;
+    if (src.size() - hunks[0].pos > 360) return false;
+    return true;
+}
+
+// Apply minimal punctuation/casing hunks right-to-left from the caret at `src.size()` using
+// collapsed VK_LEFT / VK_BACK / Unicode / VK_RIGHT transitions only - never VK_SHIFT and never
+// TextRange::Select, so no selection highlight is ever painted and the paragraph never collapses.
+static void PatchViaCollapsedCaret(const std::wstring& src, const std::wstring& dst,
+                                   const std::vector<EditHunk>& hunks)
+{
+    if (hunks.empty()) return;
+    const WORD scLeft  = (WORD)MapVirtualKeyW(VK_LEFT, MAPVK_VK_TO_VSC);
+    const WORD scRight = (WORD)MapVirtualKeyW(VK_RIGHT, MAPVK_VK_TO_VSC);
+    const WORD scBack  = (WORD)MapVirtualKeyW(VK_BACK, MAPVK_VK_TO_VSC);
+
+    auto pushVk = [](std::vector<INPUT>& out, WORD vk, WORD sc, DWORD ext, size_t count) {
+        for (size_t k = 0; k < count; ++k) {
+            INPUT kd{};
+            kd.type = INPUT_KEYBOARD;
+            kd.ki.wVk = vk;
+            kd.ki.wScan = sc;
+            kd.ki.dwFlags = ext;
+            INPUT ku = kd;
+            ku.ki.dwFlags = ext | KEYEVENTF_KEYUP;
+            out.push_back(kd);
+            out.push_back(ku);
+        }
+    };
+    auto pushStr = [](std::vector<INPUT>& out, const std::wstring& s) {
+        for (wchar_t ch : s) {
+            INPUT kd{};
+            kd.type = INPUT_KEYBOARD;
+            kd.ki.wScan = ch;
+            kd.ki.dwFlags = KEYEVENTF_UNICODE;
+            INPUT ku = kd;
+            ku.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            out.push_back(kd);
+            out.push_back(ku);
+        }
+    };
+
+    std::vector<INPUT> ins;
+    size_t curSrcPos = src.size();
+    size_t extraAtCaret = 0;
+    for (size_t idx = hunks.size(); idx-- > 0; ) {
+        const EditHunk& h = hunks[idx];
+        const size_t targetSrc = h.pos + h.delLen;
+        const size_t leftSteps = (curSrcPos - targetSrc) + extraAtCaret;
+        pushVk(ins, VK_LEFT, scLeft, KEYEVENTF_EXTENDEDKEY, leftSteps);
+        pushVk(ins, VK_BACK, scBack, 0, h.delLen);
+        pushStr(ins, h.ins);
+        curSrcPos = h.pos;
+        extraAtCaret = h.ins.size();
+    }
+    const size_t rightSteps = dst.size() - (curSrcPos + extraAtCaret);
+    pushVk(ins, VK_RIGHT, scRight, KEYEVENTF_EXTENDEDKEY, rightSteps);
+    SendInputBatched(ins);
+}
+
 static std::wstring BuildRetypeString(const std::wstring& polished, bool stripLead, bool stripTrail)
 {
     std::wstring out = polished;
@@ -3747,14 +4145,9 @@ static std::wstring BuildRetypeString(const std::wstring& polished, bool stripLe
     return out;
 }
 
-// ---- Last-resort rewrite: select the dictated span, retype the corrected one ----
-// Surfaces built on Chromium contenteditable (Teams) or EditContext (VS Code's editors
-// and chat box) ignore whole-value UIA writes. Rewrite them the way a person fixes a
-// sentence: select the exact span this session typed - first via UIA TextRange::Select
-// when the surface honours programmatic selection, and otherwise via guarded Shift+Left
-// after confirming the focused surface's text ends with (or uniquely holds) the dictated
-// span - and type the corrected sentence over it. Keystrokes only; no clipboard anywhere.
-static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::wstring& polished)
+// ---- In-place rewrite: surgical collapsed-caret patch or suffix retype ------
+static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::wstring& polished,
+                             const wchar_t** outVia = nullptr)
 {
     if (g_polishCancel || !IsWindow(target) || raw.empty() || polished.empty()) return false;
     if (!IsTargetOrOwned(target, GetForegroundWindow())) return false;
@@ -3770,10 +4163,6 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
         if (IsTerminalSinkClass(cls)) { g_rewriteStage = L"retype:terminal"; break; }
         const bool isEditCtx = LowerCopy(cls).find(L"native-edit-context") != std::wstring::npos;
 
-        // Candidate spans: exact `raw` first, then edge-trimmed `raw` if the surface
-        // stripped leading/trailing whitespace when accepting input. Track which edge
-        // was trimmed so the replacement string matches the selected span's boundaries
-        // instead of inserting a duplicate leading space.
         struct Cand { std::wstring text; bool stripLead; bool stripTrail; };
         Cand cands[2];
         int ncand = 1;
@@ -3789,14 +4178,13 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
         }
 
         bool typed = false;
+        bool surgicalUsed = false;
         bool matched = false;
         int matchedShift = 0;
         int matchedIdx = 0;
-        std::wstring kept = raw, lastSeen;
+        std::wstring kept = raw, matchedSeen, lastSeen;
 
-        // Sub-path 1: UIA TextPattern span selection (Word, Teams, Chromium contenteditable).
-        // Skipped on EditContext (VS Code with default accessibilitySupport="auto"), where
-        // Monaco deliberately ignores DOM selectionchange unless a screen reader is active.
+        // Sub-path 1: UIA TextPattern span verification (Word, Teams, Chromium contenteditable).
         if (!isEditCtx) {
             IUnknown* pat = nullptr;
             if (SUCCEEDED(el->GetCurrentPattern(UIA_TextPatternId, &pat)) && pat) {
@@ -3833,8 +4221,6 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
                                         const int shift = shifts[si];
                                         if (span) { span->Release(); span = nullptr; }
                                         if (FAILED(caret->Clone(&span)) || !span) break;
-                                        // Collapse onto caret End first so a non-collapsed wrapper
-                                        // range never widens the window into earlier text.
                                         span->MoveEndpointByRange(TextPatternRangeEndpoint_Start,
                                                                   caret, TextPatternRangeEndpoint_End);
                                         kept = cands[ci].text;
@@ -3853,7 +4239,7 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
                                             if (SUCCEEDED(doc->CompareEndpoints(TextPatternRangeEndpoint_Start,
                                                                                 span, TextPatternRangeEndpoint_Start, &cmp)) &&
                                                 cmp > 0) {
-                                                continue;   // walked out of the focused element
+                                                continue;
                                             }
                                         }
                                         BSTR b = nullptr;
@@ -3863,48 +4249,99 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
                                             matched = true;
                                             matchedShift = shift;
                                             matchedIdx = ci;
+                                            matchedSeen = seen;
                                         }
                                         lastSeen = seen;
                                     }
                                 }
                             }
                             if (matched) {
-                                // Editors that suppress selectionchange for 100 ms after their
-                                // own render (Monaco in screen-reader mode) need that quiet
-                                // window to pass before Select() lands.
-                                ULONGLONG sinceDeliver = GetTickCount64() - g_lastDeliverDoneAt.load();
-                                if (sinceDeliver < 115) Sleep((DWORD)(115 - sinceDeliver));
+                                const std::wstring toType = BuildRetypeString(
+                                    polished, cands[matchedIdx].stripLead, cands[matchedIdx].stripTrail);
+                                std::vector<EditHunk> hunks;
+                                if (matchedSeen.size() == kept.size())
+                                    BuildEditHunks(matchedSeen, toType, hunks);
 
-                                bool guard = false;
-                                if (FAILED(span->Select())) {
-                                    g_rewriteStage = L"retype:select-refused";
-                                } else {
-                                    for (int try3 = 0; try3 < 5 && !guard; ++try3) {
-                                        IUIAutomationTextRangeArray* s2 = nullptr;
-                                        if (SUCCEEDED(tp->GetSelection(&s2)) && s2) {
-                                            int c3 = 0; s2->get_Length(&c3);
-                                            for (int i = 0; i < c3 && !guard; ++i) {
-                                                IUIAutomationTextRange* r3 = nullptr;
-                                                if (SUCCEEDED(s2->GetElement(i, &r3)) && r3) {
-                                                    BSTR b3 = nullptr;
-                                                    std::wstring now;
-                                                    if (SUCCEEDED(r3->GetText(-1, &b3))) { if (b3) { now = b3; SysFreeString(b3); } }
-                                                    r3->Release();
-                                                    if (EqualModNbsp(now, raw) || EqualModNbsp(now, kept)) guard = true;
-                                                }
-                                            }
-                                            s2->Release();
-                                        }
-                                        if (!guard && try3 < 4) Sleep(40);
-                                    }
-                                    if (!guard) g_rewriteStage = L"retype:selection-not-held";
-                                }
-                                if (guard && !g_polishCancel && IsTargetOrOwned(target, GetForegroundWindow())) {
-                                    WaitForModifierRelease();
-                                    const std::wstring toType = BuildRetypeString(
-                                        polished, cands[matchedIdx].stripLead, cands[matchedIdx].stripTrail);
-                                    SendUnicode(toType, 0);
+                                if (EqualModNbsp(matchedSeen, toType)) {
                                     typed = true;
+                                    surgicalUsed = true;
+                                } else if (matchedShift == 0 && matchedSeen.size() == kept.size() &&
+                                           CanSurgicalPatch(matchedSeen, toType, hunks)) {
+                                    WaitForModifierRelease();
+                                    if (!AnyModifierHeld() && !g_polishCancel &&
+                                        IsTargetOrOwned(target, GetForegroundWindow())) {
+                                        PatchViaCollapsedCaret(matchedSeen, toType, hunks);
+                                        typed = true;
+                                        surgicalUsed = true;
+                                    } else if (AnyModifierHeld()) {
+                                        g_rewriteStage = L"retype:modifier-held";
+                                    }
+                                } else {
+                                    size_t pfx = (matchedSeen.size() == kept.size())
+                                               ? CommonDocPrefix(matchedSeen, toType) : 0;
+                                    std::wstring selExpect = kept;
+                                    if (pfx > 0 && pfx < kept.size()) {
+                                        IUIAutomationTextRange* tailSpan = nullptr;
+                                        if (SUCCEEDED(span->Clone(&tailSpan)) && tailSpan) {
+                                            int mvPfx = 0;
+                                            tailSpan->MoveEndpointByUnit(TextPatternRangeEndpoint_Start,
+                                                                         TextUnit_Character, (int)pfx, &mvPfx);
+                                            BSTR bt = nullptr;
+                                            std::wstring tailSeen;
+                                            if (SUCCEEDED(tailSpan->GetText(-1, &bt)) && bt) {
+                                                tailSeen = bt;
+                                                SysFreeString(bt);
+                                            }
+                                            if (mvPfx == (int)pfx && EqualModNbsp(tailSeen, kept.substr(pfx))) {
+                                                span->Release();
+                                                span = tailSpan;
+                                                tailSpan = nullptr;
+                                                selExpect = kept.substr(pfx);
+                                            } else {
+                                                pfx = 0;
+                                            }
+                                            if (tailSpan) tailSpan->Release();
+                                        } else {
+                                            pfx = 0;
+                                        }
+                                    } else {
+                                        pfx = 0;
+                                    }
+
+                                    ULONGLONG sinceDeliver = GetTickCount64() - g_lastDeliverDoneAt.load();
+                                    if (sinceDeliver < 115) Sleep((DWORD)(115 - sinceDeliver));
+
+                                    bool guard = false;
+                                    if (FAILED(span->Select())) {
+                                        g_rewriteStage = L"retype:select-refused";
+                                    } else {
+                                        for (int try3 = 0; try3 < 5 && !guard; ++try3) {
+                                            IUIAutomationTextRangeArray* s2 = nullptr;
+                                            if (SUCCEEDED(tp->GetSelection(&s2)) && s2) {
+                                                int c3 = 0; s2->get_Length(&c3);
+                                                for (int i = 0; i < c3 && !guard; ++i) {
+                                                    IUIAutomationTextRange* r3 = nullptr;
+                                                    if (SUCCEEDED(s2->GetElement(i, &r3)) && r3) {
+                                                        BSTR b3 = nullptr;
+                                                        std::wstring now;
+                                                        if (SUCCEEDED(r3->GetText(-1, &b3))) { if (b3) { now = b3; SysFreeString(b3); } }
+                                                        r3->Release();
+                                                        if (EqualModNbsp(now, selExpect) || EqualModNbsp(now, raw) ||
+                                                            EqualModNbsp(now, kept))
+                                                            guard = true;
+                                                    }
+                                                }
+                                                s2->Release();
+                                            }
+                                            if (!guard && try3 < 4) Sleep(25);
+                                        }
+                                        if (!guard) g_rewriteStage = L"retype:selection-not-held";
+                                    }
+                                    if (guard && !g_polishCancel && IsTargetOrOwned(target, GetForegroundWindow())) {
+                                        WaitForModifierRelease();
+                                        SendUnicodeBatch(toType.substr(pfx));
+                                        typed = true;
+                                    }
                                 }
                             }
                             caret->Release();
@@ -3925,11 +4362,7 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
             }
         }
 
-        // Sub-path 2: Guarded Shift+Left keyboard span replacement.
-        // Reaches VS Code's EditContext surfaces (editor, chat input, SCM commit box - where
-        // DOM selectionchange is inert without a screen reader) and WebView2/Chromium inputs
-        // (Teams) whenever programmatic Select() is not held despite the span matching right
-        // behind the caret.
+        // Sub-path 2: Keyboard surgical / suffix replacement (VS Code EditContext & WebView2).
         int usedIdx = matchedIdx;
         if (!typed && !g_polishCancel && g.state != kOn &&
             IsTargetOrOwned(target, GetForegroundWindow()) &&
@@ -3952,10 +4385,6 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
                             usedIdx = ci;
                             kbVerified = true;
                         } else if (isEditCtx && c.size() >= 4) {
-                            // Middle-of-line dictation in Monaco (e.g. inside quotes or parens):
-                            // EditContext.text is the active cursor line; accept if `c` appears
-                            // uniquely on this line with only closing punctuation/spaces after it
-                            // (or is a distinct 10+ char phrase).
                             size_t pos = cur.find(c);
                             if (pos != std::wstring::npos && cur.find(c, pos + 1) == std::wstring::npos) {
                                 bool tailSafe = (c.size() >= 10);
@@ -3975,17 +4404,32 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
                 }
             }
             if (kbVerified && kept.find_first_of(L"\r\n") == std::wstring::npos) {
-                WaitForModifierRelease();
-                if (!AnyModifierHeld() && !g_polishCancel && IsTargetOrOwned(target, GetForegroundWindow())) {
-                    SelectCharsLeft(CodepointCount(kept));
-                    if (!g_polishCancel && IsTargetOrOwned(target, GetForegroundWindow())) {
-                        const std::wstring toType = BuildRetypeString(
-                            polished, cands[usedIdx].stripLead, cands[usedIdx].stripTrail);
-                        SendUnicode(toType, 0);
-                        typed = true;
+                const std::wstring toType = BuildRetypeString(
+                    polished, cands[usedIdx].stripLead, cands[usedIdx].stripTrail);
+                std::vector<EditHunk> hunks;
+                BuildEditHunks(kept, toType, hunks);
+                if (EqualModNbsp(kept, toType)) {
+                    typed = true;
+                    surgicalUsed = true;
+                } else {
+                    WaitForModifierRelease();
+                    if (!AnyModifierHeld() && !g_polishCancel && IsTargetOrOwned(target, GetForegroundWindow())) {
+                        if (CanSurgicalPatch(kept, toType, hunks)) {
+                            PatchViaCollapsedCaret(kept, toType, hunks);
+                            typed = true;
+                            surgicalUsed = true;
+                        } else {
+                            size_t pfx = IsBmpNavSafe(kept) ? CommonDocPrefix(kept, toType) : 0;
+                            if (pfx > kept.size()) pfx = 0;
+                            SelectCharsLeft(CodepointCount(kept.substr(pfx)));
+                            if (!g_polishCancel && IsTargetOrOwned(target, GetForegroundWindow())) {
+                                SendUnicodeBatch(toType.substr(pfx));
+                                typed = true;
+                            }
+                        }
+                    } else if (AnyModifierHeld()) {
+                        g_rewriteStage = L"retype:modifier-held";
                     }
-                } else if (AnyModifierHeld()) {
-                    g_rewriteStage = L"retype:modifier-held";
                 }
             } else if (!matched) {
                 g_rewriteStage = L"retype:span-mismatch";
@@ -4000,6 +4444,7 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
         }
 
         if (!typed) break;
+        if (outVia) *outVia = surgicalUsed ? L"surgical" : L"retype";
 
         // Read back what the focused surface holds now. Give the target a brief moment to
         // commit the injected keystrokes first so poll #0 does not read pre-retype state.
@@ -4163,19 +4608,29 @@ static DWORD WINAPI ModeProbeThread(LPVOID p)
 {
     ComMtaScope com;
     ModeProbeCtx* ctx = (ModeProbeCtx*)p;
+    const int pm = g_activePolishMode.load();
     if (g_sessionGen == ctx->gen)
         PrimeSessionSeparator(ctx->target);
-    bool ok = g_polishEnabled && TargetSupportsPolish(ctx->target);
+    bool ok = false;
+    if (pm == kPolishStream) {
+        ok = true;
+    } else if (pm == kPolishPatch) {
+        ok = TargetSupportsPolish(ctx->target);
+    }
     if (g_sessionGen == ctx->gen) {
         g_sessionPolish = ok;
         g_probePending = false;
     }
     delete ctx;
-    Log(L"INFO", ok
-        ? L"polish mode: punctuation model (target supports a rewrite)"
-        : (g_polishEnabled
-            ? L"polish mode: speech-model punctuation (target supports no rewrite route)"
-            : L"polish mode: speech-model punctuation (polish disabled)"));
+    if (pm == kPolishStream) {
+        Log(L"INFO", L"polish mode: lookbehind stream (in-memory pre-polish)");
+    } else if (pm == kPolishPatch) {
+        Log(L"INFO", ok
+            ? L"polish mode: punctuation model (target supports a rewrite)"
+            : L"polish mode: speech-model punctuation (target supports no rewrite route)");
+    } else {
+        Log(L"INFO", L"polish mode: speech-model punctuation (polish disabled)");
+    }
     return 0;
 }
 
@@ -4230,6 +4685,9 @@ static DWORD WINAPI PolishThread(LPVOID p)
     ULONGLONG t0 = GetTickCount64();
     try { out = punct::Polish(job->text); } catch (...) { out.clear(); }
     if (!out.empty() && !job->text.empty()) {
+        // Ensure a finished utterance ends with a closing sentence mark when the model left
+        // the final word bare (e.g. an open-looking noun phrase at user stop).
+        if (iswalnum(out.back())) out.push_back(L'.');
         // The model trims; whitespace the user actually dictated at the span
         // edges (typically the leading space that joins this session to the
         // previous one) stays visible - the rewrite replaces those characters,
@@ -4251,7 +4709,7 @@ static DWORD WINAPI PolishThread(LPVOID p)
         TypeClosingPeriodFallback(job->target);
         delete job; return 0;
     }
-    if (out == job->text) {
+    if (EqualModNbsp(out, job->text)) {
         g_suitePolished = true;
         {
             std::lock_guard<std::mutex> il(g_injectMu);
@@ -4275,10 +4733,9 @@ static DWORD WINAPI PolishThread(LPVOID p)
         via = L"uia-value";
     }
     if (!oneShot) {
-        // The surface refused every programmatic replace. Select the span and retype
-        // it rather than handing the user unpunctuated text.
-        oneShot = RewriteViaRetype(job->target, job->text, out);
-        if (oneShot) via = L"retype";
+        const wchar_t* retypeVia = L"retype";
+        oneShot = RewriteViaRetype(job->target, job->text, out, &retypeVia);
+        if (oneShot) via = retypeVia;
     }
     ULONGLONG dt2 = GetTickCount64() - t1;
     if (LogTextEnabled()) {
@@ -4343,6 +4800,7 @@ static void StopDictation(const wchar_t* why, bool userInitiated = false)
         Log(L"INFO", std::wstring(L"dictation off (draining tail): ") + why);
         return;
     }
+    ResetStreamPolish();
     ClearInjectQueue();
     DropPendingAudio();
     CloseCapture();
@@ -4481,17 +4939,26 @@ static void HandleCommand(UINT cmd)
                           : L"eyeball animation enabled from tray menu");
         return;
     }
-    if (cmd == IDM_POLISH) {
-        // Restart-only: toggling the live flag could kill a rewrite already in
-        // flight (disable) or promise polish the model can't deliver (enable, if
-        // it was off at startup and never loaded). Record the wish, tell them
-        // plainly when it lands; the menu check reads the registry so it sticks.
-        const bool want = RegGetDword(L"Polish", 0) == 0;  // new desired state
-        RegSetDword(L"Polish", want ? 1 : 0);
-        Log(L"INFO", want ? L"punctuation enable requested from tray menu; applies after restart"
-                          : L"punctuation disable requested from tray menu; applies after restart");
-        Notify(want ? L"Punctuation will be enabled after Tiro is restarted."
-                    : L"Punctuation will be disabled after Tiro is restarted.");
+    if (cmd == IDM_POLISH_OFF || cmd == IDM_POLISH_PATCH || cmd == IDM_POLISH_STREAM) {
+        if (cmd == IDM_POLISH_OFF) {
+            RegSetDword(L"Polish", 0);
+            Log(L"INFO", L"punctuation mode set to Off (applies on next dictation)");
+        } else if (cmd == IDM_POLISH_PATCH) {
+            RegSetDword(L"Polish", 1);
+            RegSetDword(L"PolishStyle", 0);
+            EnsurePolishInit();
+            Log(L"INFO", L"punctuation mode set to Polish at Stop (in-place patch; applies on next dictation)");
+        } else {
+            RegSetDword(L"Polish", 1);
+            RegSetDword(L"PolishStyle", 1);
+            EnsurePolishInit();
+            Log(L"INFO", L"punctuation mode set to Polish While Speaking (lookbehind; applies on next dictation)");
+        }
+        if (g.state != kOn) {
+            const PolishMode pm = ReadRegistryPolishMode();
+            g_activePolishMode = pm;
+            g_polishEnabled = (pm != kPolishOff);
+        }
         return;
     }
     if (cmd == IDM_MIC_DEFAULT) {
@@ -4528,6 +4995,7 @@ static void ShowMenu()
     HMENU root = CreatePopupMenu();
     HMENU mic  = CreatePopupMenu();
     HMENU mdl  = CreatePopupMenu();
+    HMENU pol  = CreatePopupMenu();
 
     if (g.devices.empty()) {
         AppendMenuW(mic, MF_STRING | MF_GRAYED, 0, L"(no microphones)");
@@ -4550,6 +5018,14 @@ static void ShowMenu()
         }
     }
 
+    const PolishMode curPol = ReadRegistryPolishMode();
+    AppendMenuW(pol, MF_STRING | (curPol == kPolishOff    ? MF_CHECKED : 0),
+                IDM_POLISH_OFF,    L"Off (Speech Model Only)");
+    AppendMenuW(pol, MF_STRING | (curPol == kPolishPatch  ? MF_CHECKED : 0),
+                IDM_POLISH_PATCH,  L"Polish at Stop (In-Place Patch)");
+    AppendMenuW(pol, MF_STRING | (curPol == kPolishStream ? MF_CHECKED : 0),
+                IDM_POLISH_STREAM, L"Polish While Speaking (Lookbehind)");
+
     UINT enable = (g.state == kLoading) ? MF_GRAYED : 0;
     AppendMenuW(root, MF_POPUP | enable, (UINT_PTR)mic, L"Select Microphone");
     AppendMenuW(root, MF_POPUP | enable, (UINT_PTR)mdl, L"Select Model");
@@ -4557,8 +5033,7 @@ static void ShowMenu()
     AppendMenuW(root, MF_STRING, IDM_HOTKEY, L"Configure Hotkey\u2026");
     AppendMenuW(root, MF_STRING | (RegGetDword(L"ShowEye", 1) == 0 ? MF_CHECKED : 0),
                 IDM_EYE, L"Disable Eyeball Animation");
-    AppendMenuW(root, MF_STRING | (RegGetDword(L"Polish", 0) ? 0 : MF_CHECKED),
-                IDM_POLISH, L"Disable Punctuation");
+    AppendMenuW(root, MF_POPUP, (UINT_PTR)pol, L"Punctuation");
     std::wstring startupLnk;
     const bool startupOn = StartupShortcutPath(startupLnk) &&
                            GetFileAttributesW(startupLnk.c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -4963,15 +5438,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
     InitEyeball();
     InstallForegroundHook();
     StartInjector();
-    // Polish ships OFF. The Nemotron checkpoint punctuates natively and
-    // well enough; the rewrite pass's UX needs more work before it may surprise a
-    // fresh install. Users opt IN from the tray (restart-scoped, as always).
-    g_polishEnabled = RegGetDword(L"Polish", 0) != 0;
-    if (g_polishEnabled) {
-        g_polishLoading = true;
-        HANDLE pth = CreateThread(nullptr, 0, PolishInitThread, nullptr, 0, nullptr);
-        if (pth) CloseHandle(pth);
-        else g_polishLoading = false;
+    // Polish ships OFF on a fresh install; when enabled (Polish=1), PolishStyle=0
+    // defaults to Polish at Stop (surgical in-place patch, Branch 1) and PolishStyle=1
+    // selects Polish While Speaking (4-word lookbehind stream, Branch 2).
+    {
+        const PolishMode initPm = ReadRegistryPolishMode();
+        g_activePolishMode = initPm;
+        g_polishEnabled = (initPm != kPolishOff);
+        if (g_polishEnabled) EnsurePolishInit();
     }
     Log(L"INFO", std::wstring(L"startup: Tiro ") + kAppVersion + L" (" TIRO_GIT_HASH L")");
     if (debug) Log(L"INFO", L"debug mode: diagnostic switches enabled, single instance not enforced");
@@ -5333,6 +5807,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                 // No microphone here, so TurnOn never runs - but the session must still begin the
                 // way TurnOn begins it: a fresh sentence, and the punctuation-capability probe
                 // that the stop path waits on. Without this the suite exercises no polish at all.
+                const PolishMode pm = ReadRegistryPolishMode();
+                g_activePolishMode = pm;
+                g_polishEnabled = (pm != kPolishOff);
+                if (g_polishEnabled) EnsurePolishInit();
                 g_uttStarted = false;
                 g_suitePolished = false;
                 g_suiteSent.clear();
@@ -5344,7 +5822,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                     delete ctx;
                     PrimeSessionSeparator(g.target);
                     g_probePending = false;
-                    g_sessionPolish = g_polishEnabled && TargetSupportsPolish(g.target);
+                    g_sessionPolish = (pm == kPolishStream) ||
+                                      (pm == kPolishPatch && TargetSupportsPolish(g.target));
                 }
             }
             CreateThread(nullptr, 0, FeederThread, nullptr, 0, nullptr);
