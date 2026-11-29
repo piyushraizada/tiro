@@ -1,8 +1,8 @@
 # Tiro — Real-Time Dictation for Windows
 
-**Version 1.4.0**
+**Version 1.4.1**
 
-This is the specification for Tiro 1.4.0 as built and shipped. Every number and
+This is the specification for Tiro 1.4.1 as built and shipped. Every number and
 behaviour below is taken from the implementation (`src/main.cpp`,
 `src/punctuation.cpp`), and every requirement has at least one scenario in §7.
 
@@ -39,7 +39,7 @@ recognition, Unicode injection, microphone and model selection, a configurable
 hotkey, optional Startup registration, a selectable punctuation rewrite, and the
 diagnostics needed to support all of it.
 
-### 2.2 Out of scope for 1.4.0
+### 2.2 Out of scope for 1.4.1
 
 - Remote Desktop, session switching, resume-from-sleep recovery.
 - Following the Windows default capture device *while* listening (§5.1.5).
@@ -101,8 +101,10 @@ Two classes, never visible together.
 | Lifetime | As long as dictation is On | Exactly 5 s |
 | Interaction | The badge is a stop button (hand cursor); the rest of the square is transparent to the mouse | None; clicks pass through |
 
-The eyeball animates on a 33 ms timer and opens with input level (gain 1600,
-attack 750 ms, release 280 ms — registry-tunable). It confirms the
+The eyeball animates on a 33 ms timer and opens with input level (gain 1600;
+attack 562, release 210 — the fraction of the remaining gap closed each tick,
+registry-tunable). Attack and release were both 25% faster until 1.4.1, which
+read as jitter rather than liveliness at conversational volume. It confirms the
 microphone is being heard; it says nothing about recognition.
 
 The eye belongs to the On state, not to the audio: it appears when dictation
@@ -147,7 +149,7 @@ Modal, centred, opened from the menu or `--debug --about`; it ends dictation
 first. Contents:
 
 ```
-Tiro 1.4.0 (<commit hash>)
+Tiro 1.4.1 (<commit hash>)
 
 Author:     Piyush Raizada
 Vibe coded with Hermes Agent (Nous Research), Qwen/Qwen3.8-Flash-Next,
@@ -417,7 +419,7 @@ Read-only tuning values (no UI exposes them): `LogText` 0, `RecordWav` 0,
 `PinCores` 1, `Threads` 0 (→1), `PolishThreads` 1, `SilenceRmsPct` 1 (→0.01
 RMS), `PauseMs` 2400 (min 200), `MaxUtteranceMs` 20000, `Rule1Ms`/`Rule2Ms`
 2500, `Rule3Ms` 15000, `SliceMs` 100, `ChunkMs` 100 (self-test only), `EyeGain`
-1600, `EyeAttack` 750, `EyeRelease` 280.
+1600, `EyeAttack` 562, `EyeRelease` 210.
 
 1. **Default hotkey** is `Ctrl+Alt+Space`, registered with `MOD_NOREPEAT`. A
    registration failure at startup is logged at `WARN`; the app continues

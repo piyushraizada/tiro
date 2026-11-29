@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1
+
+* **The listening eye reacts more calmly.** Its glow used to jump to every
+  syllable and settle back almost as fast, which read as dancing rather than
+  listening. Both the rise and the fall are now 25% slower, so it moves with
+  your voice instead of chasing it - quieter passages look quiet, and a normal
+  speaking voice no longer makes it flicker. Nothing else about it changed: it
+  still appears when you start dictating, still stays for the whole session, and
+  clicking it still stops dictation.
+
 ## 1.4.0
 
 * **Punctuation is built in now.** The two Auto-Correct modes no longer ask you

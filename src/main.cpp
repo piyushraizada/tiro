@@ -1,5 +1,5 @@
 // Tiro - Windows dictation app. Layer 1: tray shell, state machine, menu, dialogs.
-// Spec: requirements_and_bdd.md (version 1.4.0).
+// Spec: requirements_and_bdd.md (version 1.4.1).
 
 #include <windows.h>
 #include <windowsx.h>          // GET_X_LPARAM / GET_Y_LPARAM for the overlay hit tests
@@ -41,7 +41,7 @@
 #pragma comment(lib, "uiautomationcore.lib")
 
 static const wchar_t* kAppName    = L"Tiro";
-static const wchar_t* kAppVersion = L"1.4.0";
+static const wchar_t* kAppVersion = L"1.4.1";
 // A build's true identity is the commit it was compiled from. build_release.bat stamps it
 // into src/gitver.h (generated, ignored) before every build; dirty trees get a -dirty tail.
 // Rebuilding from the same commit always yields the same string - which a build counter never could.
@@ -1161,8 +1161,13 @@ static void EyeballTick()
         if (target > 1.0) target = 1.0;
         target = target * sqrt(sqrt(target));   // ^0.625 lifts mid-level conversation
     }
-    const double atk = RegGetDword(L"EyeAttack", 750) / 1000.0;
-    const double rel = RegGetDword(L"EyeRelease", 280) / 1000.0;
+    // Smoothing is "fraction of the remaining gap closed per 33 ms tick", so the response
+    // time is roughly tick/coefficient: attack 0.5625 -> ~59 ms to 63%, release 0.21 -> ~157 ms.
+    // Both were 25% faster until 1.4.1; the owner found the old figures jittery rather than
+    // lively, so the whole meter is damped uniformly (the ratio, and so the character of a
+    // fast rise into a slow fall, is unchanged).
+    const double atk = RegGetDword(L"EyeAttack", 562) / 1000.0;
+    const double rel = RegGetDword(L"EyeRelease", 210) / 1000.0;
     // fast attack, slow release
     g_eye.smooth += (target - g_eye.smooth) * (target > g_eye.smooth ? atk : rel);
 

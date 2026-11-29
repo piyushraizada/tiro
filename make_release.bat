@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 rem ===========================================================================
-rem  make_release.bat <version>      e.g.   make_release.bat 1.4.0
+rem  make_release.bat <version>      e.g.   make_release.bat 1.4.1
 rem
 rem  Turns an already-built, COMMITTED tree into the distributable artifact:
 rem    build\Tiro-<version>-win64.zip  (+ .sha256 beside it)
@@ -21,7 +21,7 @@ rem ===========================================================================
 
 set VER=%~1
 if "%VER%"=="" (
-    echo usage: make_release.bat ^<version^>    e.g.  make_release.bat 1.4.0
+    echo usage: make_release.bat ^<version^>    e.g.  make_release.bat 1.4.1
     exit /b 2
 )
 
