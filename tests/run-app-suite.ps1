@@ -107,14 +107,19 @@ function Set-UiaFocusOn([string] $titleToken, [string] $elementName, [switch] $C
     }
     # SetFocus on the box's own element is not the same as putting a caret in it: the
     # element a chat input exposes as a ComboBox is a wrapper, and its text provider
-    # does not follow the caret the way the inner editing area does. Press End once the
-    # focus has landed - the keystroke has to be handled by whatever really edits the
+    # does not follow the caret the way the inner editing area does. Press Ctrl+End once
+    # the focus has landed - the keystroke has to be handled by whatever really edits the
     # text, and after it the text provider reports the caret where the text actually is.
+    # Ctrl+End and not End: a compose box that has wrapped onto a second line puts a bare
+    # End at the end of the *visual* line, halfway through the sentence, and a rewrite
+    # measured from there is being asked to correct text that is not at the caret.
     try {
+        [void][TiroSuiteClick]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
         [void][TiroSuiteClick]::keybd_event(0x23, 0, 0, [UIntPtr]::Zero)
         [void][TiroSuiteClick]::keybd_event(0x23, 0, 2, [UIntPtr]::Zero)
+        [void][TiroSuiteClick]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 450
-        return "focused '$elementName' ($kind), caret sent to the line end"
+        return "focused '$elementName' ($kind), caret sent to the end of the text"
     } catch { return "focused '$elementName' ($kind; caret nudge failed: $($_.Exception.Message))" }
 }
 
