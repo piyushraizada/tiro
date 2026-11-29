@@ -604,61 +604,61 @@ when first selected in the tray menu). Two behaviours are selectable:
 - **Auto-Correct After Dictating (`PolishStyle=0`, default when `Polish=1`):**
   Words stream immediately as the speech model hears them. At a **user** stop
   only, the session text is rewritten in process — punctuation
-restored at word ends (with a guaranteed closing mark when the final word ends
-bare), sentence starts capitalised, standalone "i" → "I",
-whitespace collapsed, 400-token windows with 50-token overlap — and the target is
-updated in one act: for classic `EDIT`/`RichEdit` controls, `EM_EXSETSEL` plus
-`EM_REPLACESEL` are queued back-to-back with redraw suspended, so the control
-replaces the dictated span inside its own thread without ever painting a
-selection — after that span has been **read back and confirmed to be exactly the
-text Tiro typed**, so a caret that has moved in the meantime leaves the document
-untouched (`EM_GETTEXTRANGE` on a RichEdit, a whole-document read on a classic
-EDIT, which answers no range message). Chromium/Electron/WinUI inputs that
-expose a writable UIA `ValuePattern` are rewritten in one `SetValue` call,
-applied only after the raw
-span is verified to sit exactly where the caret left it; Tiro then waits for the
-accessibility tree to report the new value and places the caret at the end of
-the polished span, so dictation can continue from there. Because the
-accessibility tree can lag the last keystroke — Chromium exposes no
-`ValuePattern` at all for roughly the first 100 ms after a control takes focus —
-the handshake is retried for up to 400 ms before it counts as a refusal; a
-definitive answer (a read-only target, a `ComboBox`/`Document`, an `EditContext`
-or rich-text `contenteditable` surface, or an element that previously swallowed
-`SetValue`) is never retried and skips whole-value writes immediately so rich
-formatting such as `@mentions` and links is never flattened.
-Targets matching
-neither get one more route before they are given up on: after confirming the
-exact characters behind the caret match what this session dictated (collapsing
-the caret range onto its end first, clamping to the focused element's
-`DocumentRange`, and treating HTML non-breaking space `U+00A0` as equivalent to
-`U+0020` while ignoring zero-width DOM fillers `U+200B`–`U+200D`, `U+FEFF`), Tiro
-diffs the verified span against the polished sentence into minimal edit hunks.
-When only punctuation or casing tweaks differ within a single-line BMP span at
-the caret, Tiro patches just those hunks right-to-left via batched
-collapsed-caret keystrokes (`Left`, `Backspace`, Unicode, `Right` — `via surgical`
-in the log, never painting a selection highlight or wiping the paragraph). When
-a shifted caret, zero-width DOM filler, or broad rewrite requires range
-selection, Tiro skips the unchanged common prefix so only the altered tail is
-selected (via `TextPattern` `Select()` guarded by reading the held selection
-back, or via `Shift+Left` on `EditContext` / WebView2 surfaces after confirming
-all modifier keys are released) and emits the replacement in a batched
-`SendInput` burst (`via retype`). Terminal PTY helper sinks
-(`xterm`) are excluded from rewrite.
-Because a surface may put a mark of its own after the dictated span — a period
-its own model streamed last — the text-pattern span is sought not only at the caret but
-shifted one and two characters in either direction. Every window tried is the
-dictated span's own length, so what moves is its position and never its size: a
-window shortened instead of slid cannot fit the dictated text once a mark has
-arrived behind it, and a surface in that shape is refused forever rather than
-rewritten. The comparison at each window is still character for
-character, so widening the search never widens what may be selected. A surface
-whose caret range arrives late is asked again, within a bounded wait, rather
-than being refused on the first answer. Every UIA query runs on a persistent
-MTA worker thread so COM apartments are never mixed across sessions and the UI
-thread never blocks. If a dictation finishes while `models\punctuation\` is
-still loading after startup, the polish worker waits up to 8 s for initialization
-before falling back to a closing period. Tiro never borrows the clipboard, in
-this route or any other.
+  restored at word ends (with a guaranteed closing mark when the final word ends
+  bare), sentence starts capitalised, standalone "i" → "I",
+  whitespace collapsed, 400-token windows with 50-token overlap — and the target is
+  updated in one act: for classic `EDIT`/`RichEdit` controls, `EM_EXSETSEL` plus
+  `EM_REPLACESEL` are queued back-to-back with redraw suspended, so the control
+  replaces the dictated span inside its own thread without ever painting a
+  selection — after that span has been **read back and confirmed to be exactly the
+  text Tiro typed**, so a caret that has moved in the meantime leaves the document
+  untouched (`EM_GETTEXTRANGE` on a RichEdit, a whole-document read on a classic
+  EDIT, which answers no range message). Chromium/Electron/WinUI inputs that
+  expose a writable UIA `ValuePattern` are rewritten in one `SetValue` call,
+  applied only after the raw
+  span is verified to sit exactly where the caret left it; Tiro then waits for the
+  accessibility tree to report the new value and places the caret at the end of
+  the polished span, so dictation can continue from there. Because the
+  accessibility tree can lag the last keystroke — Chromium exposes no
+  `ValuePattern` at all for roughly the first 100 ms after a control takes focus —
+  the handshake is retried for up to 400 ms before it counts as a refusal; a
+  definitive answer (a read-only target, a `ComboBox`/`Document`, an `EditContext`
+  or rich-text `contenteditable` surface, or an element that previously swallowed
+  `SetValue`) is never retried and skips whole-value writes immediately so rich
+  formatting such as `@mentions` and links is never flattened.
+  Targets matching
+  neither get one more route before they are given up on: after confirming the
+  exact characters behind the caret match what this session dictated (collapsing
+  the caret range onto its end first, clamping to the focused element's
+  `DocumentRange`, and treating HTML non-breaking space `U+00A0` as equivalent to
+  `U+0020` while ignoring zero-width DOM fillers `U+200B`–`U+200D`, `U+FEFF`), Tiro
+  diffs the verified span against the polished sentence into minimal edit hunks.
+  When only punctuation or casing tweaks differ within a single-line BMP span at
+  the caret, Tiro patches just those hunks right-to-left via batched
+  collapsed-caret keystrokes (`Left`, `Backspace`, Unicode, `Right` — `via surgical`
+  in the log, never painting a selection highlight or wiping the paragraph). When
+  a shifted caret, zero-width DOM filler, or broad rewrite requires range
+  selection, Tiro skips the unchanged common prefix so only the altered tail is
+  selected (via `TextPattern` `Select()` guarded by reading the held selection
+  back, or via `Shift+Left` on `EditContext` / WebView2 surfaces after confirming
+  all modifier keys are released) and emits the replacement in a batched
+  `SendInput` burst (`via retype`). Terminal PTY helper sinks
+  (`xterm`) are excluded from rewrite.
+  Because a surface may put a mark of its own after the dictated span — a period
+  its own model streamed last — the text-pattern span is sought not only at the caret but
+  shifted one and two characters in either direction. Every window tried is the
+  dictated span's own length, so what moves is its position and never its size: a
+  window shortened instead of slid cannot fit the dictated text once a mark has
+  arrived behind it, and a surface in that shape is refused forever rather than
+  rewritten. The comparison at each window is still character for
+  character, so widening the search never widens what may be selected. A surface
+  whose caret range arrives late is asked again, within a bounded wait, rather
+  than being refused on the first answer. Every UIA query runs on a persistent
+  MTA worker thread so COM apartments are never mixed across sessions and the UI
+  thread never blocks. If a dictation finishes while `models\punctuation\` is
+  still loading after startup, the polish worker waits up to 8 s for initialization
+  before falling back to a closing period. Tiro never borrows the clipboard, in
+  this route or any other.
 
 Exactly one punctuation authority acts per session, decided when dictation
 turns on: if the target supports a rewrite — the one-shot replace or the
