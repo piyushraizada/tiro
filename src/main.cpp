@@ -1,5 +1,5 @@
 // Tiro - Windows dictation app. Layer 1: tray shell, state machine, menu, dialogs.
-// Spec: requirements_and_bdd.md (version 1.1.2).
+// Spec: requirements_and_bdd.md (version 1.1.3).
 
 #include <windows.h>
 #include <shellapi.h>
@@ -40,7 +40,7 @@
 #pragma comment(lib, "uiautomationcore.lib")
 
 static const wchar_t* kAppName    = L"Tiro";
-static const wchar_t* kAppVersion = L"1.1.2";
+static const wchar_t* kAppVersion = L"1.1.3";
 // A build's true identity is the commit it was compiled from. build_release.bat stamps it
 // into src/gitver.h (generated, ignored) before every build; dirty trees get a -dirty tail.
 // Rebuilding from the same commit always yields the same string - which a build counter never could.
@@ -513,15 +513,22 @@ struct Audio {
     HANDLE evt = nullptr;
     HANDLE thread = nullptr;
     volatile LONG stop = 0;
-    // Written by the capture thread, read by the UI timer that animates the eyeball. Atomic so
-    // the two never argue about a torn double.
+    // Written by the capture thread, read by the UI timers that animate and re-arm the eyeball.
+    // eyeRms and meterRms max-hold high-passed voice-band RMS until each timer exchanges them for
+    // zero, so a 10 ms syllable peak is never overwritten by a quieter sub-packet before the 33 ms
+    // or 100 ms timer wakes up, and silent/stopped streams decay cleanly instead of sticking.
     std::atomic<double> peak{ 0.0 };
     std::atomic<double> rms{ 0.0 };
+    std::atomic<double> eyeRms{ 0.0 };
+    std::atomic<double> meterRms{ 0.0 };
+    std::atomic<ULONGLONG> openTick{ 0 };
+    std::atomic<ULONGLONG> lastPacketTick{ 0 };
     ULONGLONG frames = 0;
 };
 static Audio g_audio;
 
 static void CloseCapture();
+static void ResetEyeballMeter(bool full);
 static void SetState(int s);
 static void StartEngine();
 static void StopEngine();
@@ -627,9 +634,18 @@ static const wchar_t* OpenErrorMessage(HRESULT hr)
 static DWORD WINAPI CaptureThread(LPVOID)
 {
     ComMtaScope com;
+    // 1st-order ~150 Hz high-pass on the meter path ONLY (fc = 154 Hz at 16 kHz -> alpha = 0.9430).
+    // Laptop codecs and room fans carry constant DC bias and 50/60/120 Hz mains/fan hum that the
+    // ASR mel frontend ignores, yet broadband RMS lets that hum either blind the gate or keep the
+    // eyeball awake during silence. EnginePushSamples still receives the untouched PCM samples.
+    double hpPrevIn = 0.0;
+    double hpPrevOut = 0.0;
+    bool   hpPrimed = false;
     for (;;) {
         if (InterlockedCompareExchange(&g_audio.stop, 0, 0)) break;
-        if (WaitForSingleObject(g_audio.evt, 200) != WAIT_OBJECT_0) continue;
+        DWORD wr = WaitForSingleObject(g_audio.evt, 50);
+        if (wr != WAIT_OBJECT_0 && wr != WAIT_TIMEOUT) break;
+        if (InterlockedCompareExchange(&g_audio.stop, 0, 0)) break;
 
         UINT32 packet = 0;
         if (FAILED(g_audio.cap->GetNextPacketSize(&packet))) {
@@ -651,13 +667,31 @@ static DWORD WINAPI CaptureThread(LPVOID)
                 double p = 0.0, sum = 0.0;
                 for (UINT32 i = 0; i < n; ++i) {
                     double v = (double)s[i] / 32768.0;
-                    sum += v * v;
-                    if (v < 0) v = -v;
-                    if (v > p) p = v;
+                    if (!hpPrimed) { hpPrevIn = v; hpPrimed = true; }
+                    double hp = 0.9430 * (hpPrevOut + v - hpPrevIn);
+                    hpPrevIn = v;
+                    hpPrevOut = hp;
+                    sum += hp * hp;
+                    double av = v < 0 ? -v : v;
+                    if (av > p) p = av;
                 }
                 if (p > g_audio.peak) g_audio.peak = p;
-                if (n) g_audio.rms = sqrt(sum / n);
+                if (n) {
+                    double r = sqrt(sum / n);
+                    g_audio.rms.store(r, std::memory_order_relaxed);
+                    g_audio.lastPacketTick.store(GetTickCount64(), std::memory_order_relaxed);
+                    double prevEye = g_audio.eyeRms.load(std::memory_order_relaxed);
+                    while (r > prevEye &&
+                           !g_audio.eyeRms.compare_exchange_weak(prevEye, r, std::memory_order_relaxed)) {}
+                    double prevMeter = g_audio.meterRms.load(std::memory_order_relaxed);
+                    while (r > prevMeter &&
+                           !g_audio.meterRms.compare_exchange_weak(prevMeter, r, std::memory_order_relaxed)) {}
+                }
                 EnginePushSamples(s, n);
+            } else if (n > 0) {
+                hpPrevOut *= 0.5;
+                g_audio.rms.store(0.0, std::memory_order_relaxed);
+                g_audio.lastPacketTick.store(GetTickCount64(), std::memory_order_relaxed);
             }
             g_audio.frames += n;
             g_audio.cap->ReleaseBuffer(n);
@@ -711,6 +745,12 @@ static HRESULT OpenCapture(const std::wstring& deviceId)
     g_audio.stop = 0;
     g_audio.frames = 0;
     g_audio.peak = 0.0;
+    g_audio.rms = 0.0;
+    g_audio.eyeRms = 0.0;
+    g_audio.meterRms = 0.0;
+    g_audio.openTick = GetTickCount64();
+    g_audio.lastPacketTick = 0;
+    ResetEyeballMeter(false);
     g_audio.thread = CreateThread(nullptr, 0, CaptureThread, nullptr, 0, nullptr);
     return S_OK;
 }
@@ -877,6 +917,7 @@ static void ApplyDeviceChange(const std::wstring& newId, const std::wstring& lab
 
     g.deviceId = newId;
     RegSetStr(L"DeviceId", g.deviceId);
+    ResetEyeballMeter(true);
     Log(L"INFO", L"microphone selected: " + label);
 
     if (!wasOn) return;
@@ -905,12 +946,30 @@ struct Eyeball {
     int size = 148;
     bool visible = false;
     double smooth = 0.0;
-    double refRms = 0.0;      // ceiling: loudest speech recently seen; decays slowly
-    double avgRms = 0.0;      // floor: slow ambience average (hiss tracker)
+    double refRms = 0.0;      // ceiling: loudest speech recently seen; slew-limited against pops
+    double avgRms = 0.0006;   // floor: speech-gated ambient hum envelope tracker
+    double win[16]{};         // 1.6 s of 100 ms snapshots to detect unbroken fan/AC hum
+    int winPos = 0;
+    int winCount = 0;
+    int voiceTicks = 0;       // consecutive 33 ms ticks of real speech (ignores hum ripples)
+    int rearmTicks = 0;       // consecutive 100 ms ticks above rearm gate
     ULONGLONG lastVoice = 0;
 };
 static Eyeball g_eye;
 static const wchar_t* kEyeClass = L"TiroEyeballWindow";
+
+static void ResetEyeballMeter(bool full)
+{
+    g_eye.winPos = 0;
+    g_eye.winCount = 0;
+    g_eye.voiceTicks = 0;
+    g_eye.rearmTicks = 0;
+    for (double& v : g_eye.win) v = 0.0;
+    if (full) {
+        g_eye.refRms = 0.0;
+        g_eye.avgRms = 0.0006;
+    }
+}
 
 static void HideEyeball()
 {
@@ -919,6 +978,7 @@ static void HideEyeball()
     ShowWindow(g_eye.hwnd, SW_HIDE);
     g_eye.visible = false;
     g_eye.smooth = 0.0;
+    g_eye.voiceTicks = 0;
 }
 
 // Draws the eye into the layered DIB and pushes it with per-pixel alpha.
@@ -1049,6 +1109,7 @@ static void ShowEyeball()
     if (RegGetDword(L"ShowEye", 1) == 0) return;
     HideNotification();          // a message always wins over the status pop-up
     g_eye.lastVoice = GetTickCount64();
+    g_eye.voiceTicks = 0;
     RenderEyeball();
     ShowWindow(g_eye.hwnd, SW_SHOWNOACTIVATE);
     SetWindowPos(g_eye.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
@@ -1059,31 +1120,39 @@ static void ShowEyeball()
 
 static void EyeballTick()
 {
-    // The lens travels its FULL range on this mic, whatever the mic's absolute level is.
-    // Earlier fixed-gain versions (EyeGain 7, then 16) had to be retuned every time the
-    // boom arm moved: a loud mic made the old gain clip, a quiet one (speech RMS ~0.02
-    // after the arm moved back) only travelled the bottom tenth. So normalise instead:
-    // refRms (loudest recent speech, ceiling tracked in IDT_METER) is full brightness;
-    // everything between the hiss floor and the ceiling lands relative inside that range.
-    // EyeGain survives as a fine-trim only: 1600 = neutral, 3200 = twice as eager.
-    // The ^0.625 curve (x*sqrt(sqrt(x))) then lifts mid-level speech so ordinary
-    // conversation visibly sways the lens while shouting still cannot clip it.
-    double target = g_audio.rms / (std::max)(g_eye.refRms, 0.012)
-                  * RegGetDword(L"EyeGain", 1600) / 1600.0;
-    if (target > 1.0) target = 1.0;
-    target = target * sqrt(sqrt(target));
-    const double quiet = (std::max)(0.004, g_eye.avgRms * 1.4);
-    if (g_audio.rms < quiet) target = 0.0;
+    // Balanced halfway between the old 0.004 gate (which starved quiet laptop mics) and a raw
+    // whisper floor (which kept the eyeball awake on background room hum): ~150 Hz high-pass
+    // removes DC and mains/fan hum, avgRms tracks the ambient hum envelope itself so hum ripples
+    // stay below 2.0 * avgRms (with a 0.0015 floor), and resetting the 5 s fade clock requires
+    // ~100 ms of real voice energy (3 ticks above 0.10) rather than a single ambient ripple.
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG pktTick = g_audio.lastPacketTick.load(std::memory_order_relaxed);
+    const double cur = (pktTick && now - pktTick <= 150)
+                     ? g_audio.rms.load(std::memory_order_relaxed) : 0.0;
+    const double r = (std::max)(cur, g_audio.eyeRms.exchange(0.0, std::memory_order_relaxed));
+    const double quiet = (std::max)(0.0015, g_eye.avgRms * 2.0);
+    const double ceilRms = (std::max)({ g_eye.refRms, quiet * 2.8, 0.0040 });
+    double target = 0.0;
+    if (r > quiet) {
+        target = ((r - quiet) / (ceilRms - quiet))
+               * (RegGetDword(L"EyeGain", 1600) / 1600.0);
+        if (target > 1.0) target = 1.0;
+        target = target * sqrt(sqrt(target));   // ^0.625 lifts mid-level conversation
+    }
     const double atk = RegGetDword(L"EyeAttack", 750) / 1000.0;
     const double rel = RegGetDword(L"EyeRelease", 280) / 1000.0;
     // fast attack, slow release
     g_eye.smooth += (target - g_eye.smooth) * (target > g_eye.smooth ? atk : rel);
 
-    if (target > 0.012) g_eye.lastVoice = GetTickCount64();
+    if (target > 0.10) {
+        if (++g_eye.voiceTicks >= 3) g_eye.lastVoice = now;
+    } else {
+        g_eye.voiceTicks = 0;
+    }
 
     RenderEyeball();
 
-    if (GetTickCount64() - g_eye.lastVoice > 5000) HideEyeball();
+    if (now - g_eye.lastVoice > 5000) HideEyeball();
 }
 
 static LRESULT CALLBACK EyeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -4641,17 +4710,67 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (wp == IDT_METER) {
             // The status pop-up re-arms itself: once it has faded after silence, the next speech
-            // brings it back without touching the toggle. The bar is relative, not a fixed 2%:
-            // a boom arm pushed an inch farther muted the signal to peaks 0-6% and whole
-            // sentences spoke under the old gate. refRms = loudest recent speech (halves ~34 s);
-            // avgRms = ~40 s ambience average so steady hiss can never be the reference. Re-arm
-            // at 30% of the ceiling but never within 1.6x of the hiss floor, and never below
-            // 0.4% absolute.
-            g_eye.refRms = (std::max)(g_eye.refRms * 0.9983, g_audio.rms.load());
-            g_eye.avgRms += (g_audio.rms - g_eye.avgRms) * 0.0025;
-            const double rearm = (std::max)({ 0.004, g_eye.avgRms * 1.6, g_eye.refRms * 0.30 });
-            if (g.state == kOn && !g_eye.visible && g_audio.rms > rearm)
-                ShowEyeball();
+            // brings it back without touching the toggle. CaptureThread high-passes out DC offset
+            // and mains/fan hum; avgRms tracks the ambient hum envelope itself (not just troughs)
+            // when below speech level - and also steps up if unbroken fan hum stays elevated across
+            // 1.6 s - so background hum settles below 2.0 * avgRms and lets the eyeball fade cleanly
+            // after 5 s; refRms skips the first 180 ms open/hotkey pop window and slew-limits jumps.
+            const ULONGLONG now = GetTickCount64();
+            const ULONGLONG openTick = g_audio.openTick.load(std::memory_order_relaxed);
+            const ULONGLONG pktTick  = g_audio.lastPacketTick.load(std::memory_order_relaxed);
+            const double cur = (pktTick && now - pktTick <= 150)
+                             ? g_audio.rms.load(std::memory_order_relaxed) : 0.0;
+            const double r = (std::max)(cur, g_audio.meterRms.exchange(0.0, std::memory_order_relaxed));
+
+            if (!openTick || now - openTick >= 180) {
+                g_eye.win[g_eye.winPos] = cur;
+                g_eye.winPos = (g_eye.winPos + 1) & 15;
+                if (g_eye.winCount < 16) ++g_eye.winCount;
+                double wmin = cur;
+                for (int i = 0; i < g_eye.winCount; ++i)
+                    if (g_eye.win[i] < wmin) wmin = g_eye.win[i];
+
+                const double quietPrev = (std::max)(0.0015, g_eye.avgRms * 2.0);
+                if (r < g_eye.avgRms) {
+                    g_eye.avgRms += (r - g_eye.avgRms) * 0.15;
+                } else if (r < quietPrev * 1.5) {
+                    g_eye.avgRms += (r - g_eye.avgRms) * 0.08;
+                } else if (g_eye.winCount >= 16 && wmin > g_eye.avgRms * 1.5) {
+                    const double capped = (std::min)(r, 0.05);
+                    g_eye.avgRms += (capped - g_eye.avgRms) * 0.15;
+                }
+
+                const double quiet = (std::max)(0.0015, g_eye.avgRms * 2.0);
+                if (r > quiet) {
+                    if (r > g_eye.refRms) {
+                        const double cap = (std::max)(g_eye.refRms * 3.0, 0.006);
+                        const double step = (std::min)(r, cap);
+                        g_eye.refRms += (step - g_eye.refRms) * 0.40;
+                    } else if (r < g_eye.refRms * 0.55) {
+                        g_eye.refRms = (std::max)(r, g_eye.refRms * 0.94);
+                    } else {
+                        g_eye.refRms *= 0.998;
+                    }
+                } else {
+                    g_eye.refRms *= 0.997;
+                }
+            }
+
+            const double rearm = (std::max)({ 0.0020, g_eye.avgRms * 2.4,
+                                              (std::min)(g_eye.refRms * 0.20,
+                                                         (std::max)(0.006, g_eye.avgRms * 3.2)) });
+            if (g.state == kOn && !g_eye.visible) {
+                if (r > rearm) {
+                    if (++g_eye.rearmTicks >= 2 || r > rearm * 1.5) {
+                        g_eye.rearmTicks = 0;
+                        ShowEyeball();
+                    }
+                } else {
+                    g_eye.rearmTicks = 0;
+                }
+            } else {
+                g_eye.rearmTicks = 0;
+            }
 
             double p = g_audio.peak;
             g_audio.peak = 0.0;

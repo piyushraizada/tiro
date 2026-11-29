@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.3
+
+* **The listening eye opens on quiet microphones.** A low-gain microphone, or
+  one whose signal sits off centre, could leave the eye shut while you were
+  speaking. It now travels its full range on the same voice.
+* **The eye stays up for as long as you keep talking.** A loud word or a click
+  could send it back to rest in the middle of a sentence; speech now holds it
+  open until you actually stop.
+* **A fan or a hum no longer keeps it awake.** Five seconds after you stop
+  talking the eye fades, and your next phrase brings it back - the sound of the
+  room does not.
+* **The click when the microphone opens no longer pins it.** The eye used to
+  start at full travel and stay there for a while after switching on; it now
+  settles at once.
+
 ## 1.1.2
 
 * **The corrected sentence now arrives in Visual Studio Code.** The editor, the

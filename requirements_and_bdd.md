@@ -1,8 +1,8 @@
 # Tiro — Real-Time Dictation for Windows
 
-**Version 1.1.2**
+**Version 1.1.3**
 
-This is the specification for Tiro 1.1.2 as built and shipped. Every number and
+This is the specification for Tiro 1.1.3 as built and shipped. Every number and
 behaviour below is taken from the implementation (`src/main.cpp`,
 `src/punctuation.cpp`), and every requirement has at least one scenario in §7.
 
@@ -39,7 +39,7 @@ recognition, Unicode injection, microphone and model selection, a configurable
 hotkey, optional Startup registration, an optional punctuation rewrite, and the
 diagnostics needed to support all of it.
 
-### 2.2 Out of scope for 1.1.2
+### 2.2 Out of scope for 1.1.3
 
 - Remote Desktop, session switching, resume-from-sleep recovery.
 - Following the Windows default capture device *while* listening (§5.1.5).
@@ -136,7 +136,7 @@ Modal, centred, opened from the menu or `--debug --about`; it ends dictation
 first. Contents:
 
 ```
-Tiro 1.1.2 (<commit hash>)
+Tiro 1.1.3 (<commit hash>)
 
 Author:     Piyush Raizada
 Vibe coded with Hermes Agent (Nous Research), Qwen/Qwen3.8-Flash-Next
@@ -576,9 +576,12 @@ One layered pop-up class for messages and one for the eyeball, both
 `WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT` tool windows: mouse input
 passes through them to the window underneath, so neither can swallow a click on
 something the user is working in. Messages size themselves to their text and
-dismiss on a 5 s timer. The eyeball animates on a 33 ms timer from the RMS of
-captured audio, with slow reference tracking so it opens for quiet speech and
-stays shut in a noisy room.
+dismiss on a 5 s timer. The eyeball animates on a 33 ms timer from high-passed
+voice-band RMS (stripping DC bias and sub-150 Hz mains/fan hum without altering
+the PCM fed to the recogniser), max-held across capture packets, with a
+speech-gated ambient hum envelope floor, a pop-guarded slew-limited speech
+ceiling, and a 5 s silence fade (reset only by sustained voice, not ambient
+ripples) that re-arms on speech down to quiet mics while staying shut in hum.
 
 ### 6.7 Optional punctuation rewrite
 
@@ -1017,6 +1020,12 @@ Scenario: No notification for ordinary success
   When dictation turns on and stays healthy
   Then no text panel appears
   And only the eyeball confirms that the microphone is heard
+
+Scenario: Quiet, DC-biased, or pop-prone microphones still drive the eyeball
+  Given dictation is On with a low-gain microphone, a constant DC offset, or an initial turn-on pop
+  When the user speaks at an intelligible level
+  Then the eyeball lens animates across its travel and stays visible past five seconds while speech continues
+  And after fading during five seconds of silence, the next spoken phrase brings the eyeball back
 ```
 
 ### Feature: Self-test and diagnostics
