@@ -1,8 +1,8 @@
 # Tiro — Real-Time Dictation for Windows
 
-**Version 1.3.0**
+**Version 1.4.0**
 
-This is the specification for Tiro 1.3.0 as built and shipped. Every number and
+This is the specification for Tiro 1.4.0 as built and shipped. Every number and
 behaviour below is taken from the implementation (`src/main.cpp`,
 `src/punctuation.cpp`), and every requirement has at least one scenario in §7.
 
@@ -36,10 +36,10 @@ typing into the wrong window; punctuation last.
 
 Tray-resident dictation in a single local desktop session: capture, streaming
 recognition, Unicode injection, microphone and model selection, a configurable
-hotkey, optional Startup registration, an optional punctuation rewrite, and the
+hotkey, optional Startup registration, a selectable punctuation rewrite, and the
 diagnostics needed to support all of it.
 
-### 2.2 Out of scope for 1.3.0
+### 2.2 Out of scope for 1.4.0
 
 - Remote Desktop, session switching, resume-from-sleep recovery.
 - Following the Windows default capture device *while* listening (§5.1.5).
@@ -147,7 +147,7 @@ Modal, centred, opened from the menu or `--debug --about`; it ends dictation
 first. Contents:
 
 ```
-Tiro 1.3.0 (<commit hash>)
+Tiro 1.4.0 (<commit hash>)
 
 Author:     Piyush Raizada
 Vibe coded with Hermes Agent (Nous Research), Qwen/Qwen3.8-Flash-Next,
@@ -157,7 +157,7 @@ Log file:
 <full path to app.log>
 
 Speech model:       NVIDIA Nemotron — NVIDIA Open Model License
-Punctuation model:  Horizon Labs — Apache License 2.0 (optional download)
+Punctuation model:  Horizon Labs — Apache License 2.0 (included)
 Speech engine:      sherpa-onnx <runtime version> — Apache License 2.0
 Inference runtime:  ONNX Runtime <version> — MIT License (statically linked)
 
@@ -387,7 +387,7 @@ dialog instead of toggling dictation.
 | Focus left the target | `Dictation stopped: "<window title>" lost focus.` |
 | Capture device lost | `The microphone used for transcription was lost. Dictation stopped.` |
 | Engine failed to load | `Transcription engine failed to load. See the log file.` |
-| Polish enabled, model absent | `Punctuation model not found. It is optional and not part of the download — see README.txt to add it, then restart Tiro.` |
+| Polish enabled, model absent | `Punctuation model is missing from the Tiro folder. Restore models\punctuation beside Tiro.exe, then restart Tiro.` |
 | Startup folder unavailable | `Could not find your Startup folder.` |
 | Startup shortcut failed | `Could not create the Startup shortcut.` |
 | Restart hand-off failed | `Could not restart.` |
@@ -607,14 +607,16 @@ speech-gated ambient hum envelope floor and a pop-guarded slew-limited speech
 ceiling. It has no silence fade: it is shown when dictation turns on and hidden
 when dictation ends, whatever the microphone is doing.
 
-### 6.7 Optional punctuation rewrite
+### 6.7 Punctuation rewrite
 
 Off by default (`Polish=0`); choosing a mode under **Punctuation ▸** latches at
 the start of the next dictation session so an utterance in flight is never
-interrupted. With `Polish=1`, a second ONNX model at `models\punctuation\`
+interrupted. The second ONNX model ships inside the zip at `models\punctuation\`
 (`tokenizer.json`, `config.json` containing `id2label`, and
-`model_quantized.onnx`) is loaded on a background thread at startup (or lazily
-when first selected in the tray menu). Two behaviours are selectable:
+`model_quantized.onnx`; 289 MB for the five files, pinned by
+`dist\punctuation.sha256`). It is loaded on a background thread at startup (or
+lazily when first selected in the tray menu), and only when `Polish=1`.
+Two behaviours are selectable:
 
 - **Auto-Correct While Dictating (`PolishStyle=1`):** During live speech,
   ASR tokens accumulate in memory with a 4-word lookbehind window (relaxing to
@@ -785,7 +787,7 @@ beside the zip. Upload is manual. Development builds produce no zip.
 License: recipients must receive the agreement and a notice containing the
 sentence "Licensed by NVIDIA Corporation under the NVIDIA Open Model License",
 and NVIDIA marks may be used only to describe the model's origin. sherpa-onnx is
-Apache-2.0; ONNX Runtime is MIT; the optional punctuation model is Apache-2.0.
+Apache-2.0; ONNX Runtime is MIT; the punctuation model is Apache-2.0.
 The zip carries `LICENSE.txt`, `NOTICE.txt` and per-model licence files for
 exactly this reason.
 
@@ -1161,7 +1163,7 @@ Scenario: Disabling at startup
   Then the shortcut is deleted and the log records "startup: shortcut removed - <path>"
 ```
 
-### Feature: Optional punctuation
+### Feature: Punctuation
 *FR-6, FR-7, §6.7*
 
 ```gherkin
@@ -1194,7 +1196,7 @@ Scenario: Auto-Correct While Dictating streams strictly forward in any applicati
 Scenario: Model absent
   Given Polish is enabled but models\punctuation is missing
   When the application starts or the user selects an Auto-Correct mode
-  Then the notification explains it is an optional download
+  Then the notification names the missing folder and says to restore it beside Tiro.exe
   And dictation still works with raw model text
 
 Scenario: The rewrite lands in one step
@@ -1466,7 +1468,7 @@ executable, four documents and the model folder with its licence files.
   log bookkeeping only, never a decoder reset.
 - **Drain** — the ≤2 s after a user stop during which the decoder finishes audio
   that was already captured.
-- **Polish** — the optional punctuation rewrite in §6.7.
+- **Polish** — the punctuation rewrite in §6.7.
 - **Target** — the window that receives injected text.
 - **Shell surface** — taskbar, tray overflow, start menu, Tiro's own windows; not
   a target, and ignored when judging whether focus left.

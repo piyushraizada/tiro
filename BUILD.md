@@ -22,7 +22,7 @@ output folder.
 | Visual Studio with **Desktop development with C++** | Visual Studio 2026 / VS 18 ships the `v145` toolset the project asks for. Visual Studio 2022 works if you retarget (step 2). The free Community edition is enough. |
 | Windows SDK 10.0.26100 | Installed by that workload. Any newer SDK works if you retarget. |
 | Git | Used only to stamp the commit hash into the About box. Without it the build still succeeds and the stamp reads `unknown`. |
-| ~2.5 GB free disk | 1.1 GB of speech-engine libraries (unpacked by the build, once) + 464 MB model, plus `bin\Release`. |
+| ~3.5 GB free disk | 1.1 GB of speech-engine libraries (unpacked by the build, once) + 464 MB speech model + 289 MB punctuation model, plus `bin\Release`. |
 | A microphone | Only to use the app. The build and the offline self-test need none. |
 
 ---
@@ -118,10 +118,42 @@ contains a valid `model.json` - but the rest of these instructions assume
 
 Keep the model in the repository's `models\` folder. Tiro reads
 `<exe folder>\models`, and the build creates `bin\Release\models` as a
-directory junction to the repository's `models\` - so there is one 633 MB copy
+directory junction to the repository's `models\` - so there is one 922 MB copy
 on disk, not two, and `bin\Release\Tiro.exe` finds it. If you later copy
 `bin\Release` somewhere else, the copy follows the junction and carries the
 weights with it.
+
+---
+
+## Step 3b - Get the punctuation model
+
+The second-pass punctuation model (Horizon-Labs `punctuation-restoration-small`)
+is 289 MB. It ships inside every release zip, and like the speech model it is
+not in the repository. Without it the app still builds and dictates, but the two
+Auto-Correct modes are unavailable and `make_release.bat` refuses to package.
+
+1. Open
+   <https://huggingface.co/Horizon-Labs/punctuation-restoration-small/tree/main>.
+2. Download `config.json`, `LICENSE`, `NOTICE` and `tokenizer.json` from that
+   page, then open the **`onnx`** folder on the same page and download
+   `model_quantized.onnx` (256 MB) - five files in total.
+3. Put them in `models\punctuation\`:
+
+```bat
+dir models\punctuation
+```
+
+```text
+config.json      LICENSE      NOTICE
+model_quantized.onnx          tokenizer.json
+```
+
+`dist\punctuation.sha256` pins the SHA-256 of all five files and
+`make_release.bat` compares them before packaging. The folder deliberately has
+no `model.json`: it is not a speech model, so it never appears under
+**Select Model**. If you downloaded the larger `punctuation-restoration-base`
+variant instead, the hashes will not match and the release stops - that is the
+gate working, not a bug.
 
 ---
 
@@ -187,7 +219,7 @@ layer.
    grey arc circles it while it loads for a few seconds, then a red glow along
    its lower edge means ready (that glow turns green while dictation is on).
    Right-click it, choose **About**, and it reads
-   `Tiro 1.3.0 (<hash>)` - the same hash as the `stamp:` line. That is how you
+   `Tiro 1.4.0 (<hash>)` - the same hash as the `stamp:` line. That is how you
    know you are running the code you just compiled. Headless equivalent, if you
    cannot use the tray:
 
@@ -195,14 +227,14 @@ layer.
    powershell -NoProfile -c "(Get-Item 'bin\Release\Tiro.exe').VersionInfo.FileVersion"
    ```
 
-   prints `1.3.0.0`; the commit hash itself is in that build's `src\gitver.h`
+   prints `1.4.0.0`; the commit hash itself is in that build's `src\gitver.h`
    and in the log's `startup:` line.
 
 4. **The engine loaded.** Open `%LOCALAPPDATA%\Tiro\logs\app.log`. It should
    contain
 
    ```text
-   startup: Tiro 1.3.0 (<hash>)
+   startup: Tiro 1.4.0 (<hash>)
    engine ready in .... ms (threads=1)
    ```
 
@@ -228,13 +260,13 @@ layer.
    app.log is shared by every build and session on the machine, so "the log
    contains that line" is not proof by itself - and rebuilding the same commit
    yields the same hash, so an older `startup:` line can match your stamp too.
-   Prove it was this run: take the **last** `startup: Tiro 1.3.0 (<hash>)` line
+   Prove it was this run: take the **last** `startup: Tiro 1.4.0 (<hash>)` line
    whose hash equals the build's `stamp:`, and require a `selftest final` line
    after it (debug mode logs the banner, core pinning, `engine ready` and
    `selftest: 6 s of audio` in between, so not immediately after).
 
    ```bat
-   findstr /N /C:"startup: Tiro 1.3.0" /C:"selftest final" "%LOCALAPPDATA%\Tiro\logs\app.log"
+   findstr /N /C:"startup: Tiro 1.4.0" /C:"selftest final" "%LOCALAPPDATA%\Tiro\logs\app.log"
    ```
 
    The line numbers make the order visible: the last `startup:` line carrying

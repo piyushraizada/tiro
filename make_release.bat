@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 rem ===========================================================================
-rem  make_release.bat <version>      e.g.   make_release.bat 1.3.0
+rem  make_release.bat <version>      e.g.   make_release.bat 1.4.0
 rem
 rem  Turns an already-built, COMMITTED tree into the distributable artifact:
 rem    build\Tiro-<version>-win64.zip  (+ .sha256 beside it)
@@ -10,7 +10,7 @@ rem  Gates, in order:
 rem    1. working tree clean            (else the About stamp says -dirty)
 rem    2. tag v<version> exists         (created here if missing; never pushed)
 rem    3. exe + the four documents present in bin\Release
-rem    4. the model folder matches its model.json
+rem    4. both model folders match their pinned hash manifests
 rem    5. zip written with .NET ZipFile (Explorer-valid), folder "Tiro\" inside
 rem    6. the finished zip is re-opened and checked: required entries,
 rem       and the Tiro.exe inside hashes equal to bin\Release\Tiro.exe
@@ -21,7 +21,7 @@ rem ===========================================================================
 
 set VER=%~1
 if "%VER%"=="" (
-    echo usage: make_release.bat ^<version^>    e.g.  make_release.bat 1.3.0
+    echo usage: make_release.bat ^<version^>    e.g.  make_release.bat 1.4.0
     exit /b 2
 )
 
@@ -29,6 +29,7 @@ set GITCMD=git
 if exist "C:\Program Files\Git\cmd\git.exe" set GITCMD="C:\Program Files\Git\cmd\git.exe"
 
 set MODEL=bin\Release\models\nemotron-0.6b-en
+set PUNCT=bin\Release\models\punctuation
 set REQ=bin\Release
 set STAGE=build\release
 set ROOT=%STAGE%\Tiro
@@ -120,9 +121,45 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "Write-Host ('model: ' + $n + ' files match dist\models.sha256')"
 if errorlevel 1 exit /b 1
 
+rem --- 4a. punctuation model present ----------------------------------------
+rem Since 1.4.0 the second-pass punctuation model ships inside the zip, so a
+rem missing folder is no longer a smaller download - it is a broken feature.
+if not exist "%PUNCT%\model_quantized.onnx" (
+    echo error: %PUNCT%\model_quantized.onnx is missing - the package would ship no punctuation model.
+    exit /b 1
+)
+for %%f in (config.json tokenizer.json model_quantized.onnx LICENSE NOTICE) do (
+    if not exist "%PUNCT%\%%f" (
+        echo error: %PUNCT%\%%f is missing.
+        exit /b 1
+    )
+)
+
+rem --- 4b. punctuation files match the shipped hash manifest -----------------
+rem Same reasoning as dist\models.sha256: the weights decide what punctuation
+rem lands in the user's document, so a silently changed file stops the release.
+if not exist "dist\punctuation.sha256" (
+    echo error: dist\punctuation.sha256 is missing - the punctuation model has no pinned hashes.
+    exit /b 1
+)
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$bad = 0; $n = 0;" ^
+  "foreach ($line in Get-Content '%CD%\\dist\\punctuation.sha256') {" ^
+  "  $line = $line.Trim(); if (-not $line) { continue };" ^
+  "  $h, $f = $line -split '\s+', 2; $f = $f.Trim(); $n++;" ^
+  "  $p = Join-Path '%PUNCT%' $f;" ^
+  "  if (-not (Test-Path -LiteralPath $p)) { Write-Host ('FAIL missing punctuation file: ' + $f); $bad = 1; continue };" ^
+  "  $a = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower();" ^
+  "  if ($a -ne $h.ToLower()) { Write-Host ('FAIL punctuation hash mismatch: ' + $f); $bad = 1 } };" ^
+  "if ($n -eq 0) { Write-Host 'FAIL dist\punctuation.sha256 lists no files'; exit 1 };" ^
+  "if ($bad) { exit 1 };" ^
+  "Write-Host ('punctuation: ' + $n + ' files match dist\punctuation.sha256')"
+if errorlevel 1 exit /b 1
+
 rem --- 5. stage and zip -----------------------------------------------------
 if exist "%STAGE%" rmdir /s /q "%STAGE%"
 mkdir "%ROOT%\models\nemotron-0.6b-en" 2>nul
+mkdir "%ROOT%\models\punctuation" 2>nul
 copy /y "%REQ%\Tiro.exe"     "%ROOT%\" >nul
 copy /y "%REQ%\README.txt"   "%ROOT%\" >nul
 copy /y "%REQ%\LICENSE.txt"  "%ROOT%\" >nul
@@ -132,9 +169,11 @@ xcopy /E /I /Y /Q "%MODEL%" "%ROOT%\models\nemotron-0.6b-en" >nul
 copy /y "dist\licenses\nemotron\LICENSE.txt" "%ROOT%\models\nemotron-0.6b-en\" >nul
 copy /y "dist\licenses\nemotron\NOTICE.txt"  "%ROOT%\models\nemotron-0.6b-en\" >nul
 copy /y "dist\models.sha256" "%ROOT%\models\nemotron-0.6b-en\SHA256SUMS.txt" >nul
+xcopy /E /I /Y /Q "%PUNCT%" "%ROOT%\models\punctuation" >nul
+copy /y "dist\punctuation.sha256" "%ROOT%\models\punctuation\SHA256SUMS.txt" >nul
 
 if exist "%OUT%" del "%OUT%"
-echo zipping: about 640 MB, this takes a moment ...
+echo zipping: about 940 MB, this takes a couple of minutes ...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
   "try { [IO.Compression.ZipFile]::CreateFromDirectory('%CD%\%STAGE%', '%CD%\%OUT%', [IO.Compression.CompressionLevel]::Optimal, $false) } catch { Write-Host ('zip error: ' + $_.Exception.Message); exit 1 }"
@@ -149,7 +188,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "  $need = @('Tiro/Tiro.exe','Tiro/README.txt','Tiro/LICENSE.txt','Tiro/NOTICE.txt','Tiro/SECURITY.md'," ^
   "            'Tiro/models/nemotron-0.6b-en/model.json','Tiro/models/nemotron-0.6b-en/encoder.int8.onnx'," ^
   "            'Tiro/models/nemotron-0.6b-en/SHA256SUMS.txt'," ^
-  "            'Tiro/models/nemotron-0.6b-en/LICENSE.txt','Tiro/models/nemotron-0.6b-en/NOTICE.txt');" ^
+  "            'Tiro/models/nemotron-0.6b-en/LICENSE.txt','Tiro/models/nemotron-0.6b-en/NOTICE.txt'," ^
+  "            'Tiro/models/punctuation/config.json','Tiro/models/punctuation/tokenizer.json'," ^
+  "            'Tiro/models/punctuation/model_quantized.onnx','Tiro/models/punctuation/SHA256SUMS.txt'," ^
+  "            'Tiro/models/punctuation/LICENSE','Tiro/models/punctuation/NOTICE');" ^
   "  foreach ($n in $need) { if (-not ($names -contains $n)) { Write-Host ('FAIL missing in zip: ' + $n); exit 1 } }" ^
   "  $e = $z.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq 'Tiro/Tiro.exe' };" ^
   "  $s = $e.Open(); try { $inZip = (Get-FileHash -InputStream $s -Algorithm SHA256).Hash } finally { $s.Dispose() }" ^

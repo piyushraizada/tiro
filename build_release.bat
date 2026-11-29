@@ -92,9 +92,9 @@ for %%f in (LICENSE.txt NOTICE.txt README.txt) do (
 )
 if exist "SECURITY.md" copy /y "SECURITY.md" "bin\Release\SECURITY.md" >nul
 
-rem --- 5. make the model visible beside the exe -----------------------------
+rem --- 5. make the models visible beside the exe -----------------------------
 rem Tiro reads <exe folder>\models. Linking the repository's models folder into
-rem the output avoids copying 633 MB on every build and keeps one copy on disk.
+rem the output avoids copying 922 MB on every build and keeps one copy on disk.
 if exist "models" if not exist "bin\Release\models" (
     mklink /J "bin\Release\models" "%CD%\models" >nul 2>&1
     if errorlevel 1 (
@@ -120,6 +120,13 @@ if not exist "bin\Release\models\nemotron-0.6b-en\model.json" (
     echo.
     echo warning: models\nemotron-0.6b-en is missing, so Tiro will start but
     echo          cannot dictate. See BUILD.md, "Get the speech model".
+)
+
+if not exist "bin\Release\models\punctuation\model_quantized.onnx" (
+    echo.
+    echo warning: models\punctuation is missing, so the two Auto-Correct modes
+    echo          are unavailable and make_release.bat will refuse to package.
+    echo          See BUILD.md, "Get the punctuation model".
 )
 
 echo.

@@ -1,5 +1,5 @@
 // Tiro - Windows dictation app. Layer 1: tray shell, state machine, menu, dialogs.
-// Spec: requirements_and_bdd.md (version 1.3.0).
+// Spec: requirements_and_bdd.md (version 1.4.0).
 
 #include <windows.h>
 #include <windowsx.h>          // GET_X_LPARAM / GET_Y_LPARAM for the overlay hit tests
@@ -41,7 +41,7 @@
 #pragma comment(lib, "uiautomationcore.lib")
 
 static const wchar_t* kAppName    = L"Tiro";
-static const wchar_t* kAppVersion = L"1.3.0";
+static const wchar_t* kAppVersion = L"1.4.0";
 // A build's true identity is the commit it was compiled from. build_release.bat stamps it
 // into src/gitver.h (generated, ignored) before every build; dirty trees get a -dirty tail.
 // Rebuilding from the same commit always yields the same string - which a build counter never could.
@@ -2683,7 +2683,7 @@ static std::wstring AboutText()
         L"deepseek-ai/DeepSeek-V4.1-Flash-1017 and Gemini 4 Carbon\r\n\r\n"
         L"Log file:\r\n%s\r\n\r\n"
         L"Speech model:       NVIDIA Nemotron \u2014 NVIDIA Open Model License\r\n"
-        L"Punctuation model:  Horizon Labs \u2014 Apache License 2.0 (optional download)\r\n"
+        L"Punctuation model:  Horizon Labs \u2014 Apache License 2.0 (included)\r\n"
         L"Speech engine:      sherpa-onnx %s \u2014 Apache License 2.0\r\n"
         L"Inference runtime:  ONNX Runtime %s \u2014 MIT License (statically linked)\r\n\r\n"
         L"Full licence texts in LICENSE.txt and NOTICE.txt beside the executable.",
@@ -2899,9 +2899,10 @@ static DWORD WINAPI PolishInitThread(LPVOID)
     int t = (int)RegGetDword(L"PolishThreads", 1);
     if (!punct::Init(ExeDir() + L"\\models\\punctuation", PolishLog, t)) {
         Log(L"INFO", L"polish disabled: models\\punctuation missing or unreadable");
-        // The polish model does not ship in the zip, so this is the
-        // DEFAULT install state. A user who opted in must hear why nothing changed
-        // instead of watching the rewrite silently never happen.
+        // The punctuation model ships in the zip since 1.4.0, so this means the
+        // folder was deleted or the app was unzipped incompletely. A user who opted
+        // in must hear why nothing changed instead of watching the rewrite silently
+        // never happen.
         if (g.hwnd) PostMessageW(g.hwnd, WM_APP_POLISH_MISSING, 0, 0);
     }
     g_polishLoading = false;
@@ -5217,10 +5218,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_APP_POLISH_MISSING:
-        // The polish model is an optional download; a user who enabled polish
-        // without it gets the reason and the fix, once, instead of silence.
-        Notify(L"Punctuation model not found. It is optional and not part of the download \u2014 "
-               L"see README.txt to add it, then restart Tiro.");
+        // The model ships inside the zip; reaching this means the folder was
+        // deleted or an unzip stopped early. Say what to restore, once.
+        Notify(L"Punctuation model is missing from the Tiro folder. "
+               L"Restore models\\punctuation beside Tiro.exe, then restart Tiro.");
         return 0;
 
     case WM_APP_ENGINE_READY:

@@ -61,7 +61,9 @@ name the folder `nemotron-0.6b-en`.
   at the log.
 - `--debug --selftest` needs it too - it is the model under test, not a fixture.
 - The optional punctuation model is a separate folder (`models\punctuation`) and
-  is not needed for the self-test or for dictation.
+  is not needed for the self-test or for dictation. It **does** ship in every
+  release zip, so a tree without it cannot package a release: `make_release.bat`
+  refuses, and `build_release.bat` warns. See `BUILD.md`, "Step 3b".
 
 ## Verify - the only accepted proof
 
@@ -75,11 +77,11 @@ Exit code 0 alone proves nothing, and app.log is shared by every build and
 session on the machine, so prove the line came from this build:
 
 ```bat
-cmd.exe /c findstr /N /C:"startup: Tiro 1.3.0" /C:"selftest final" "%LOCALAPPDATA%\Tiro\logs\app.log"
+cmd.exe /c findstr /N /C:"startup: Tiro 1.4.0" /C:"selftest final" "%LOCALAPPDATA%\Tiro\logs\app.log"
 ```
 
 `/N` numbers the lines, so ordering is visible: take the **last**
-`startup: Tiro 1.3.0 (<hash>)` line whose hash equals the build's `stamp:` (or
+`startup: Tiro 1.4.0 (<hash>)` line whose hash equals the build's `stamp:` (or
 `git rev-parse --short HEAD`); a `selftest final:` line must appear after it.
 Not necessarily immediately - debug mode logs the banner, core pinning,
 `engine ready` and `selftest: 6 s of audio` in between.
@@ -165,11 +167,11 @@ failure logs `eyeball-demo: FAIL <letters>`, each letter naming one check.
 Only at release time, from a clean committed tree:
 
 ```bat
-cmd.exe /c make_release.bat 1.3.0
+cmd.exe /c make_release.bat 1.4.0
 ```
 
 It refuses a dirty tree, tags `v<version>`, stages `Tiro\`, writes
-`build\Tiro-1.3.0-win64.zip`, re-opens the zip to verify the entry list and the
+`build\Tiro-1.4.0-win64.zip`, re-opens the zip to verify the entry list and the
 exe hash, and writes a `.sha256` beside it. Builds are **not** zipped; never
 hand-zip a release.
 

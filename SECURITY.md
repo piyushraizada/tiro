@@ -13,18 +13,18 @@ Publisher: Piyush Raizada · License: see NOTICE.txt
 | Behaviour | API | When | Notes |
 |---|---|---|---|
 | Microphone capture | WASAPI `IAudioCaptureClient`, 16 kHz mono | **Only while dictation is on** (user hotkey). Capture is released when off. | No other audio device access. No recording unless explicitly enabled by registry (see Debug recorder). |
-| Typing into the focused window | `SendInput` (batched Unicode keystrokes, plus collapsed-caret `Left`/`Backspace`/`Right` surgical patch keys or `Shift+Left` suffix selection in Auto-Correct After Dictating mode) | Only while the user dictates, when the drained tail is typed at stop, or during the optional guarded Auto-Correct After Dictating pass; input goes only to the window the user clicked into. | The target is pinned when dictation turns on and Tiro checks it is still the foreground window before typing **each segment** and before any polish edit; in Auto-Correct While Dictating mode words are punctuated in memory before typing so only forward Unicode keystrokes are sent. Windows' own UIPI blocks injection into elevated windows — Tiro cannot type into an admin window. |
+| Typing into the focused window | `SendInput` (batched Unicode keystrokes, plus collapsed-caret `Left`/`Backspace`/`Right` surgical patch keys or `Shift+Left` suffix selection in Auto-Correct After Dictating mode) | Only while the user dictates, when the drained tail is typed at stop, or during the guarded Auto-Correct After Dictating pass; input goes only to the window the user clicked into. | The target is pinned when dictation turns on and Tiro checks it is still the foreground window before typing **each segment** and before any polish edit; in Auto-Correct While Dictating mode words are punctuated in memory before typing so only forward Unicode keystrokes are sent. Windows' own UIPI blocks injection into elevated windows — Tiro cannot type into an admin window. |
 | Reading Ctrl/Alt/Shift/Win state | `GetAsyncKeyState` | Momentarily, before typing text that follows a hotkey press or before a guarded `Shift+Left` span selection | Modifier state only — never characters, no key history, nothing while idle. It exists so text or selection keys sent just after Ctrl+Alt+Space are not reinterpreted as shortcuts. |
-| Reading and updating the document | `EM_GETSEL` / `EM_GETTEXTRANGE` / `EM_EXSETSEL` / `EM_REPLACESEL` (classic EDIT, RichEdit) and UI Automation `TextPattern` / `ValuePattern` | Only during the optional punctuation rewrite, on the window the user has just dictated into | The rewrite **reads the span back** before replacing it and aborts unless it matches the text Tiro typed. Nothing is sent anywhere. |
+| Reading and updating the document | `EM_GETSEL` / `EM_GETTEXTRANGE` / `EM_EXSETSEL` / `EM_REPLACESEL` (classic EDIT, RichEdit) and UI Automation `TextPattern` / `ValuePattern` | Only during the punctuation rewrite, on the window the user has just dictated into | The rewrite **reads the span back** before replacing it and aborts unless it matches the text Tiro typed. Nothing is sent anywhere. |
 | Deciding the separator at the start of a session | UI Automation `TextPattern` / `ValuePattern` on the focused element, falling back to classic `EM_GETSEL` / `EM_GETTEXTRANGE` | Once per session start (and at session stop for the closing-period check), on the window being dictated into | Bounded read of the focused field to check whether a non-space character immediately precedes the caret. Used only to decide whether a space or closing period is needed; never logged, and never stored beyond the session tail character. |
 | Clipboard | none, except the About dialog | About dialog → **Copy details** button, on explicit user click | That button writes diagnostic text and replaces whatever the clipboard held, exactly like any app's Copy button. Tiro never *reads* the clipboard, and the dictation and rewrite paths never touch it. |
 | Global hotkey | `RegisterHotKey` (default Ctrl+Alt+Space) | Always (single toggle key). | Standard shortcut API; no keyboard hooks. |
 | Status overlay window (the eye) | Layered, topmost, non-activating, per-pixel alpha (`WS_EX_LAYERED \| WS_EX_NOACTIVATE`), with `WM_NCHITTEST` restricting hit-testing to the drawn badge | Only while dictation is on; can be permanently disabled via tray menu ("Disable Eyeball Animation"). | Draws an animation reflecting microphone loudness and doubles as a stop button: a click on the badge ends dictation without taking focus or the caret from the document, and only the drawn circle answers a click — the transparent corners of its square fall through to whatever is underneath. No screen content is read or captured — the window is output-only. |
 | Message popups | Non-activating, click-through popup (`WS_EX_NOACTIVATE \| WS_EX_TRANSPARENT`) | Transient, on errors/instructions | Auto-dismiss after 5 s. No hooks, no swallowed clicks. |
 | Settings | Registry `HKCU\Software\Tiro` | On change / on use | Per-user only. No HKLM writes at all — the sole other registry touch is a read of the user's own theme key. Every numeric setting is range-checked before use. |
-| Model files | `CreateFileW` on `models\` beside the executable, read-only | At engine load | Nothing is written, copied or cached. Expected SHA-256 values ship inside the model folder as `SHA256SUMS.txt` and are enforced by the release script. |
+| Model files | `CreateFileW` on `models\` beside the executable, read-only | At engine load | Nothing is written, copied or cached. Expected SHA-256 values ship inside each model folder as `SHA256SUMS.txt` and are enforced by the release script. |
 | Autostart (opt-in) | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Tiro.lnk` | Only when the user checks "Enable at Startup" in the tray menu (unchecked removes it) | A plain shell shortcut to Tiro.exe created via IShellLink COM. No registry Run key, no scripts, no scheduled task, no service. Same user scope; removable by the user or by unchecking the menu item. |
-| Files written | Log `AppData\Local\Tiro\logs\app.log` | Continuous (log) | No document, clipboard or file-system scanning. Optional models are read from `models\` beside `Tiro.exe`, read-only. A message longer than the log line buffer is truncated, never a crash. |
+| Files written | Log `AppData\Local\Tiro\logs\app.log` | Continuous (log) | No document, clipboard or file-system scanning. Both models are read from `models\` beside `Tiro.exe`, read-only. A message longer than the log line buffer is truncated, never a crash. |
 
 ## What Tiro does NOT do
 
@@ -90,6 +90,9 @@ holds no administrator rights.
   lists the SHA-256 of every model file, the release script refuses to package a
   model that has changed without a deliberate manifest update, and anyone can
   re-check it with `certutil -hashfile encoder.int8.onnx SHA256`.
+- The punctuation model is pinned the same way: `SHA256SUMS.txt` in
+  `models\punctuation\` covers all five files, and the same gate stops the
+  release if any of them changed.
 
 ## Embedded third-party components (statically linked; no DLLs shipped)
 
@@ -98,7 +101,7 @@ holds no administrator rights.
 | sherpa-onnx (speech recognition engine) | 2.0.3 | Apache-2.0 |
 | ONNX Runtime (inference) | 1.28.2 runtime, C API level 20 (as shipped inside the sherpa-onnx static package) | MIT |
 | NVIDIA Nemotron streaming ASR model (`nemotron-speech-streaming-en-0.6b`) | 560 ms int8 ONNX export | NVIDIA Open Model License |
-| Horizon-Labs `punctuation-restoration-base` model | current | Apache-2.0 (fine-tune of mmBERT-base, MIT) |
+| Horizon-Labs `punctuation-restoration-small` model | current (int8 ONNX) | Apache-2.0 (fine-tune of mmBERT-base, MIT) |
 | Microsoft Visual C++ runtime (/MT) | VS 2022+ toolset | VS redistributable licence terms |
 
 Full licence texts ship in `LICENSE.txt` and `NOTICE.txt`. Because everything

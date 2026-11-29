@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.0
+
+* **Punctuation is built in now.** The two Auto-Correct modes no longer ask you
+  to fetch anything: the punctuation model travels inside the download, so you
+  pick a mode under **Punctuation** and it works from your next dictation. The
+  smaller of the two published models was chosen for it - about 289 MB instead
+  of 645 MB - which keeps the download near 675 MB instead of nearly doubling it.
+* **It still costs nothing until you ask for it.** **Built-in (Punctuation Model
+  Off)** stays the default, and the punctuation model is only loaded when you
+  choose an Auto-Correct mode, so plain dictation runs exactly as before.
+* **A missing folder now says what to restore.** If `models\punctuation` is ever
+  deleted or an unzip stops early, the message names the folder and tells you to
+  put it back beside `Tiro.exe` - it no longer points at a download.
+
 ## 1.3.0
 
 * **The listening eye now stays up for the whole dictation.** It is the sign that

@@ -17,10 +17,11 @@ Unzip this folder anywhere you like - your Desktop, a data drive, a USB stick -
 and double-click Tiro.exe. It does not install itself and it does not need
 administrator rights.
 
-Keep the models folder next to Tiro.exe. That is where Tiro looks for the
-speech model; without it Tiro will say so and refuse to start dictating. The
-speech model is included in this download - models\nemotron-0.6b-en - so there
-is nothing else to fetch before you start.
+Keep the models folder next to Tiro.exe. That is where Tiro looks for its two
+models; without the speech model it says so and refuses to start dictating.
+Both are included in this download - the speech model in
+models\nemotron-0.6b-en and the punctuation model in models\punctuation - so
+there is nothing else to fetch before you start.
 
 Because the file is not code-signed, Windows SmartScreen may warn you the first
 time. Choose "More info" then "Run anyway".
@@ -94,16 +95,12 @@ needing a restart):
     already punctuated, and the cursor only ever moves forward - which means
     it works in every application, including terminals and plain code editors.
 
-Auto-Correct After Dictating and Auto-Correct While Dictating use an optional
-second-pass model (about 645 MB) that is NOT part of this download. To add it:
-open https://huggingface.co/Horizon-Labs/punctuation-restoration-base/tree/main,
-download config.json, LICENSE, NOTICE and tokenizer.json from that page, then
-open the "onnx" folder on the same page and download model_quantized.onnx (the
-big one, ~641 MB) - five files in total. Put them in a new folder named
-"punctuation" inside the models folder next to Tiro.exe. Without those files,
-text is typed exactly as the speech model hears it, and everything else works
-normally - and if you select an Auto-Correct mode while the files are missing,
-Tiro tells you instead of going quiet.
+Both Auto-Correct modes use a second-pass punctuation model that is already
+inside this folder, in models\punctuation. Nothing to fetch, nothing to
+install: choose a mode and it works from your next dictation. It sits on disk
+whether you use it or not. If that folder is ever deleted, text is typed
+exactly as the speech model hears it, and the next time you pick an Auto-Correct
+mode Tiro tells you the folder is missing instead of going quiet.
 
 Notifications (an error, an instruction) appear for five seconds and dismiss
 themselves.
@@ -112,9 +109,9 @@ themselves.
 MODELS
 ----------------------------------------------------------------------------
 models\ holds one folder per speech model, each with a model.json and its
-files. The default is models\nemotron-0.6b-en. A second folder,
-models\punctuation, is never required - only the optional second-pass model
-described above lives there.
+files. The default is models\nemotron-0.6b-en. The second-pass punctuation
+model described above lives in models\punctuation - leave that folder in place
+unless you mean to give up the Auto-Correct modes.
 
 To add a model, copy its folder into models\, then right-click the tray icon
 and pick it under "Select Model"; the new model is loaded the next time you
@@ -204,13 +201,13 @@ file. They are meant for whoever is helping you, not for daily use.
   --debug --live <file.wav>        feeds that WAV through the live typing path
                                    (with --target "<window title>" to name the
                                    window; it must still have focus)
-  --debug --rewrite-demo           checks the optional punctuation pass end to
-                                   end against a window Tiro creates itself
+  --debug --rewrite-demo           checks the punctuation pass end to end
+                                   against a window Tiro creates itself
   --debug --eyeball-demo           checks the listening eye: it stays up while
                                    dictation is on, a click on it stops
                                    dictation, and the document keeps the focus
   --debug --polish-file <in> <out> rewrites a UTF-8 text file with the
-                                   optional punctuation model, if installed
+                                   punctuation model
   --debug --polish-tokens <in> <out>
                                    dumps how that model splits the file into
                                    tokens; tokenizer investigations only
@@ -240,11 +237,11 @@ LICENCES
 ----------------------------------------------------------------------------
 The default speech model is NVIDIA Nemotron 0.6B, used under the NVIDIA Open
 Model License: "Licensed by NVIDIA Corporation under the NVIDIA Open Model
-License". The punctuation model is Horizon-Labs punctuation-restoration-base
-(Apache 2.0), a fine-tune of the MIT-licensed mmBERT-base; it is an optional
-download and not shipped in this package, so those terms reach you only if
-you add it. The recognition
-engine is sherpa-onnx (Apache 2.0) running on ONNX Runtime (MIT). Full licence
-texts are in LICENSE.txt; attribution is in NOTICE.txt. Keep LICENSE.txt,
-NOTICE.txt and the models folders together with Tiro.exe - the licences
+License". The punctuation model is Horizon-Labs punctuation-restoration-small
+(Apache 2.0), a fine-tune of the MIT-licensed mmBERT-base, and it travels in
+models\punctuation with its own LICENSE and NOTICE beside the weights. The
+recognition engine is sherpa-onnx (Apache 2.0) running on ONNX Runtime (MIT).
+Full licence texts are in LICENSE.txt; attribution is in NOTICE.txt. Keep
+LICENSE.txt, NOTICE.txt and the models folders together with Tiro.exe - the
+licences
 travel with the files.

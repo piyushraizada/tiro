@@ -27,8 +27,8 @@ ONNX Runtime 1.28.2  (https://github.com/microsoft/onnxruntime)
   Linked statically as shipped by the sherpa-onnx win-x64 static package
   (compiled against the 1.20.1 C API header).
 
-Punctuation model: Horizon-Labs/punctuation-restoration-base
-  (https://huggingface.co/Horizon-Labs/punctuation-restoration-base)
+Punctuation model: Horizon-Labs/punctuation-restoration-small
+  (https://huggingface.co/Horizon-Labs/punctuation-restoration-small)
   Copyright 2026 Horizon Labs
   Apache License, Version 2.0 - see LICENSE.txt, and the model's own NOTICE
   shipped in models/punctuation/.

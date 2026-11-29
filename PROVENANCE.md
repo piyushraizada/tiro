@@ -1,7 +1,7 @@
 # Provenance
 
 Every file in this repository and in the release archive, with where it came from and under what
-right it is distributed. Audited 2026-11-29 for 1.3.0.
+right it is distributed. Audited 2026-11-29 for 1.4.0.
 
 The rule that keeps this file honest: **a file with no stated origin does not ship.** When you add
 a file, give it a row here in the same commit - a release with a new asset-extension class and no
@@ -26,6 +26,7 @@ licence the author chose for the whole work (section 2).
 | `dist/LICENSE.txt` | a compilation, assembled here, of the third-party texts in section 3 |
 | `dist/licenses/nemotron/LICENSE.txt`, `dist/licenses/nemotron/NOTICE.txt` | fallback Nemotron licence and attribution copies kept beside the repo |
 | `dist/models.sha256` | the pinned SHA-256 of every file in the shipped speech model; `make_release.bat` refuses to package a model that does not match it, and the file ships in the zip as `models/nemotron-0.6b-en/SHA256SUMS.txt` |
+| `dist/punctuation.sha256` | the same for the shipped punctuation model; ships in the zip as `models/punctuation/SHA256SUMS.txt` |
 | `tests/uia-target.html` | the browser page the automated rewrite test drives: one `contenteditable` and one `textarea`, titled `TIRO-UIA-TARGET` so `--uia-rewrite` can find it |
 | `tests/run-rewrite-tests.bat` | the automated rewrite regression: classic-edit test, then the Chromium test above; exits non-zero on failure |
 | `tests/caps/*` | capture harness for the venue/overlay checks (frames, montage, runner) |
@@ -63,17 +64,17 @@ It is forced into Git with `git add -f` because `*.wav` is ignored.
 | Path in the zip | Component | Licence | Obligation and how it is met |
 |---|---|---|---|
 | `Tiro/models/nemotron-0.6b-en/` | NVIDIA Nemotron speech streaming model, 0.6B, int8 | NVIDIA Open Model License | full agreement ships as `LICENSE.txt` inside the model folder, and `NOTICE.txt` inside it carries the exact required sentence: *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*. `SHA256SUMS.txt` inside the same folder pins every file's hash, so the weights that ship can be re-verified by anyone holding the zip. |
+| `Tiro/models/punctuation/` | Horizon-Labs `punctuation-restoration-small`, int8 ONNX, the second-pass punctuation model | Apache-2.0 (a fine-tune of MIT-licensed mmBERT-base) | the model's own `LICENSE` and `NOTICE` ship inside its folder, so the Apache-2.0 §4(d) notice travels with the weights, and `NOTICE.txt` at the top of the archive names the model and the mmBERT derivation. `SHA256SUMS.txt` inside the folder pins all five files. The hashes were checked against the publisher's own `SHA256SUMS` on 2026-11-29. |
 | `Tiro/Tiro.exe` | built from this tree; statically links the section 3 components | Apache-2.0 and MIT | both licence texts ship as `LICENSE.txt` at the top of the archive; `dumpbin /dependents` gate proves the build carries no third-party DLL, only their code |
 | `Tiro/LICENSE.txt`, `Tiro/NOTICE.txt`, `Tiro/README.txt`, `Tiro/SECURITY.md` | documents | assembled here | sections 1 and 3 above |
 
-Model source: <https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b>
+Model sources: <https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b> and
+<https://huggingface.co/Horizon-Labs/punctuation-restoration-small>
 
-## 6. Not bundled; offered as an optional user download
+## 6. In the repository but not in the zip
 
-| Component | Licence | Note |
+| Path | What it is | Rights |
 |---|---|---|
-| `models/punctuation` (optional punctuation pass, off by default) | Apache-2.0 | <https://huggingface.co/Horizon-Labs/punctuation-restoration-base>. The user downloads it; Tiro does not bundle or fetch it. If it is ever bundled into a release, that project's licence text must ship inside its model folder, exactly as the Nemotron folder does. |
-
 | `tests/uia-target.html`, `tests/run-rewrite-tests.bat` | Original to this project. A marker-titled page and a three-test runner for the one-shot rewrite. | Original work; no third-party content. |
 | `tests/make-voice.ps1`, `tests/run-app-suite.ps1`, `test/fixtures/voice_suite.wav` | Original to this project. The synthetic-voice fixture (generated with the Windows speech synthesiser, so it carries no recorded voice or third-party audio) and the cross-application runner that feeds it. | Fixture is machine-generated speech from the local Windows voice; the runner is original work. |
 | `tools/check_version_sync.ps1` | Original to this project. The pre-release gate that refuses a version number the exe, resource block, changelog, specification and documented commands do not all agree on. Not shipped in the zip; it runs from the repository only. | Original work; no third-party content. |
@@ -82,7 +83,7 @@ Model source: <https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b>
 
 ```bash
 git ls-files | sed 's/.*\.//' | sort | uniq -c | sort -rn     # what kinds of files ship
-python -c "import zipfile;[print(n) for n in zipfile.ZipFile('build/Tiro-1.3.0-win64.zip').namelist()]"
+python -c "import zipfile;[print(n) for n in zipfile.ZipFile('build/Tiro-1.4.0-win64.zip').namelist()]"
 git grep -niE '<character>|<film>|<studio>|<brand>' -- . ':!third_party/*.tar.xz'   # expect nothing
 strings bin/Release/Tiro.exe | grep -iE 'https?://|copyright' | sort -u             # foreign code inside
 ```
