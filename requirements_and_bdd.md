@@ -604,16 +604,30 @@ the polished span, so dictation can continue from there. Because the
 accessibility tree can lag the last keystroke — Chromium exposes no
 `ValuePattern` at all for roughly the first 100 ms after a control takes focus —
 the handshake is retried for up to 400 ms before it counts as a refusal; a
-definitive answer (a read-only target, a caret that has moved) is never retried.
+definitive answer (a read-only target, a `ComboBox`/`Document`, an `EditContext`
+or rich-text `contenteditable` surface, or an element that previously swallowed
+`SetValue`) is never retried and skips whole-value writes immediately so rich
+formatting such as `@mentions` and links is never flattened.
 Targets matching
 neither get one more route before they are given up on: the span Tiro itself
 typed is selected and the corrected sentence is typed over it. That route uses
-the caret's text pattern, and it is guarded twice — the characters behind the
-caret are compared with what this session dictated, and the selection the
-application reports holding is compared again — so it can only ever remove text
-Tiro wrote. A target that fails either comparison is left exactly as typed.
+the caret's text pattern when the surface honours programmatic selection —
+collapsing the caret range onto its end first, clamping to the focused element's
+`DocumentRange`, and treating HTML non-breaking space (`U+00A0`) as equivalent
+to `U+0020` while ignoring zero-width DOM fillers (`U+200B`–`U+200D`, `U+FEFF`)
+— guarded twice by comparing the characters behind the caret and the held
+selection against what this session dictated. When a surface exposes its active
+line through `EditContext`/`ValuePattern` while ignoring DOM selection changes
+without a screen reader (Visual Studio Code's editors and chat input), or when
+a `contenteditable` host drops programmatic `Select()` after the span behind the
+caret was already confirmed (Microsoft Teams WebView2), Tiro verifies the
+focused element's text ends with (or uniquely holds) the dictated span, confirms
+all modifier keys are released, selects the dictated code points with batched
+`Shift+Left` keystrokes, and types the corrected sentence (matched to the
+selected span's leading/trailing whitespace) over it. Terminal PTY helper sinks
+(`xterm`) are excluded from rewrite.
 Because a surface may put a mark of its own after the dictated span — a period
-its own model streamed last — the span is sought not only at the caret but
+its own model streamed last — the text-pattern span is sought not only at the caret but
 shifted one and two characters in either direction. Every window tried is the
 dictated span's own length, so what moves is its position and never its size: a
 window shortened instead of slid cannot fit the dictated text once a mark has
@@ -621,7 +635,11 @@ arrived behind it, and a surface in that shape is refused forever rather than
 rewritten. The comparison at each window is still character for
 character, so widening the search never widens what may be selected. A surface
 whose caret range arrives late is asked again, within a bounded wait, rather
-than being refused on the first answer. Tiro never borrows the clipboard, in
+than being refused on the first answer. Every UIA query runs on a persistent
+MTA worker thread so COM apartments are never mixed across sessions and the UI
+thread never blocks. If a dictation finishes while `models\punctuation\` is
+still loading after startup, the polish worker waits up to 8 s for initialization
+before falling back to a closing period. Tiro never borrows the clipboard, in
 this route or any other.
 
 Exactly one punctuation authority acts per session, decided when dictation
@@ -670,9 +688,12 @@ the stream is then fed half a second of silence so the endpointer fires and
 held-back final words are completed into the document, and only then does the
 closing period go in. The decoder stream is retired at that point — every
 dictation session begins on a clean recogniser, so no mark, space, or drift
-from a previous sentence can leak into the next. Seam spacing is therefore
-Tiro's own promise: resuming in the same window, the remembered last typed
-character decides whether the session's first word owes a space. Before any
+from a previous sentence can leak into the next. Seam spacing asks the focused surface first (clamped to the focused element's
+own range and ignoring placeholder labels, `U+00A0`, line breaks, and zero-width
+fillers), so dictating into a freshly cleared chat box after sending a message
+or onto a new line never inserts a leading space; remembered session tail is
+used only when the surface exposes no readable text at all (Scintilla, terminal
+sinks). Before any
 keystroke goes out, Tiro waits for the hotkey's modifier keys to be released:
 a tail typed while Ctrl or Alt is still logically held would be reinterpreted
 as a shortcut and silently lost.
@@ -1103,6 +1124,15 @@ Scenario: An application that refuses every programmatic replace is still polish
   And the read-back confirms the corrected sentence is the text now on screen
   And no clipboard was touched and no other text in the field changed
   And the log names the route: "via retype"
+
+Scenario: EditContext and rich contenteditable surfaces polish across repeated sessions
+  Given Polish is enabled without a screen reader running
+  And the target is a Chromium EditContext surface (VS Code editor or chat input) or a WebView2 contenteditable composer (Microsoft Teams)
+  When the user dictates multiple turns in the same running Tiro process
+  Then whole-value SetValue is skipped without stalling or flattening rich content
+  And HTML non-breaking spaces and zero-width fillers match the dictated span cleanly
+  And each turn is polished via guarded retype with no duplicate spaces or periods
+  And sending a chat message leaves the next turn's empty input free of any leading space
 
 Scenario: The surface added a mark behind the dictated span
   Given Polish is enabled and the target accepts no programmatic replace

@@ -34,7 +34,8 @@ $ErrorActionPreference = 'Stop'
 $Apps = @($Apps | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $sets = @{
     'Word'      = @{ Match = @('Word');                  Where = 'document body' }
-    'Teams'     = @{ Match = @('Teams');                 Where = 'chat compose box' }
+    'Teams'     = @{ Match = @('Teams');                 Where = 'chat compose box';
+                     FocusName = 'Type a message'; ClickFocus = $true }
     'Outlook'   = @{ Match = 'Outlook';               Where = 'mail body (Edge)' }
     'Notepad++' = @{ Match = @('Notepad++');             Where = 'editor pane' }
     # VS Code dictates into the assistant's chat box, not the code editor: that is the
@@ -43,21 +44,39 @@ $sets = @{
     # each pass, because activating the window alone leaves focus on the workbench and
     # the session then lands nowhere.
     'VS Code'   = @{ Match = @('Visual Studio Code');    Where = 'chat input (Message input)';
-                     FocusName = 'Message input' }
+                     FocusName = 'Message input'; ClickFocus = $true }
 }
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, Microsoft.VisualBasic
 # Place the caret where the user would place it, by accessibility name rather than by
 # clicking coordinates that move when a window moves. Best effort: a missing element is
 # reported and the run continues, because a row that cannot be judged must say so.
-function Set-UiaFocusOn([string] $titleToken, [string] $elementName) {
+function Set-UiaFocusOn([string] $titleToken, [string] $elementName, [switch] $ClickBox) {
     $p = Get-Process | Where-Object { $_.MainWindowTitle -like "*$titleToken*" } | Select-Object -First 1
     if (-not $p) { return 'no window' }
     $win = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
     if (-not $win) { return 'no automation element for the window' }
-    $cond = New-Object System.Windows.Automation.PropertyCondition(
+    $nameCond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::NameProperty, $elementName)
+    # A chat box names its placeholder the same as the editable control ("Type a
+    # message"), and a name-only search is free to land on the label - which is not
+    # focusable, so the keystrokes go to whatever the application had focused
+    # instead and the run proves nothing. Prefer the control that can actually take
+    # focus, and fall back to the name alone only if nothing focusable answers.
+    $orType = New-Object System.Windows.Automation.OrCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Edit)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ComboBox)))
+    $cond = New-Object System.Windows.Automation.AndCondition($nameCond, $orType)
     $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    $kind = 'Edit/ComboBox'
+    if (-not $el) {
+        $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nameCond)
+        $kind = 'name only'
+    }
     if (-not $el) { return "no element named '$elementName'" }
     # UIA refuses SetFocus to an element of a background window, and the harness
     # activates the window only after this call, so bring it up and try once more.
@@ -70,6 +89,22 @@ function Set-UiaFocusOn([string] $titleToken, [string] $elementName) {
             } else { return "SetFocus refused: $($_.Exception.Message)" }
         }
     }
+    # A Chromium editing surface takes UIA SetFocus and still refuses keystrokes:
+    # DOM focus is only given to a pointer. When the application is known to behave
+    # that way, click the centre of the element's own rectangle - measured, not
+    # remembered - and say so in the note, because a row that types into a box the
+    # surface never accepted input for proves nothing about the application.
+    if ($ClickBox) {
+        $bb = $el.Current.BoundingRectangle
+        if ($bb.Width -le 0 -or $bb.Height -le 0) {
+            return "cannot click '$elementName': the surface reports no rectangle (window may be off-screen)"
+        }
+        $cx = [int]($bb.X + $bb.Width / 2); $cy = [int]($bb.Y + $bb.Height / 2)
+        [void][TiroSuiteClick]::SetCursorPos($cx, $cy); Start-Sleep -Milliseconds 250
+        [void][TiroSuiteClick]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [void][TiroSuiteClick]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 700
+    }
     # SetFocus on the box's own element is not the same as putting a caret in it: the
     # element a chat input exposes as a ComboBox is a wrapper, and its text provider
     # does not follow the caret the way the inner editing area does. Press End once the
@@ -79,8 +114,8 @@ function Set-UiaFocusOn([string] $titleToken, [string] $elementName) {
         [void][TiroSuiteClick]::keybd_event(0x23, 0, 0, [UIntPtr]::Zero)
         [void][TiroSuiteClick]::keybd_event(0x23, 0, 2, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 450
-        return "focused '$elementName', caret sent to the line end"
-    } catch { return "focused '$elementName' (caret nudge failed: $($_.Exception.Message))" }
+        return "focused '$elementName' ($kind), caret sent to the line end"
+    } catch { return "focused '$elementName' ($kind; caret nudge failed: $($_.Exception.Message))" }
 }
 
 Add-Type @"
@@ -159,7 +194,8 @@ foreach ($name in $Apps) {
     $found = Find-Window $set.Match
     if ($found) {
         Write-Host ("{0,-18} {1,-43} {2}" -f $name, $found.Title.Substring(0, [Math]::Min(43, $found.Title.Length)), $set.Where)
-        $runList += @{ Name = $name; Match = $found.Token; Title = $found.Title; FocusName = $set.FocusName }
+        $runList += @{ Name = $name; Match = $found.Token; Title = $found.Title
+                       FocusName = $set.FocusName; ClickFocus = $set.ClickFocus }
     } else {
         Write-Host ("{0,-18} {1}" -f $name, 'NOT RUNNING - skipped')
     }
@@ -178,7 +214,7 @@ foreach ($app in $runList) {
         # unreadable row cannot be mistaken for a passing one.
         $focusNote = ''
         if ($app.FocusName) {
-            $focusNote = ' focus=' + (Set-UiaFocusOn $app.Match $app.FocusName)
+            $focusNote = ' focus=' + (Set-UiaFocusOn $app.Match $app.FocusName -ClickBox:([bool]$app.ClickFocus))
         }
         $tmp = Join-Path $env:TEMP ("tiro-suite-{0}-{1}.txt" -f ($app.Name -replace '[^A-Za-z]',''), $mode)
         if (Test-Path $tmp) { Remove-Item $tmp -Force }
