@@ -1,7 +1,7 @@
 # Provenance
 
 Every file in this repository and in the release archive, with where it came from and under what
-right it is distributed. Audited 2026-11-29 for 1.2.0.
+right it is distributed. Audited 2026-11-29 for 1.3.0.
 
 The rule that keeps this file honest: **a file with no stated origin does not ship.** When you add
 a file, give it a row here in the same commit - a release with a new asset-extension class and no
@@ -82,7 +82,7 @@ Model source: <https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b>
 
 ```bash
 git ls-files | sed 's/.*\.//' | sort | uniq -c | sort -rn     # what kinds of files ship
-python -c "import zipfile;[print(n) for n in zipfile.ZipFile('build/Tiro-1.2.0-win64.zip').namelist()]"
+python -c "import zipfile;[print(n) for n in zipfile.ZipFile('build/Tiro-1.3.0-win64.zip').namelist()]"
 git grep -niE '<character>|<film>|<studio>|<brand>' -- . ':!third_party/*.tar.xz'   # expect nothing
 strings bin/Release/Tiro.exe | grep -iE 'https?://|copyright' | sort -u             # foreign code inside
 ```

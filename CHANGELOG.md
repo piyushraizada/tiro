@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.0
+
+* **The listening eye now stays up for the whole dictation.** It is the sign that
+  Tiro is listening, not a passing pop-up: a pause, a think, or simply a quiet
+  room no longer makes it fade away and come back. It appears when you start
+  dictating and disappears the moment you stop.
+* **Click the eye to stop dictating.** You no longer have to reach for the tray
+  or the keyboard: click the eyeball and dictation ends. The last words you spoke
+  are still typed, and your cursor never leaves the document you were writing in.
+  The empty corner of the eye's frame still belongs to whatever is underneath it,
+  so nothing else on screen loses a click.
+* **A message still takes the eye's place, and then gives it back.** If an error
+  or a hint appears while you are dictating, it holds the screen for five seconds
+  as before, and the eye returns afterwards because dictation is still on.
+
 ## 1.2.0
 
 * **Three ways to punctuate, chosen from the tray menu.** Right-clicking the

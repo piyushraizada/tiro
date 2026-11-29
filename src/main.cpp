@@ -1,7 +1,8 @@
 // Tiro - Windows dictation app. Layer 1: tray shell, state machine, menu, dialogs.
-// Spec: requirements_and_bdd.md (version 1.2.0).
+// Spec: requirements_and_bdd.md (version 1.3.0).
 
 #include <windows.h>
+#include <windowsx.h>          // GET_X_LPARAM / GET_Y_LPARAM for the overlay hit tests
 #include <shellapi.h>
 #include <commctrl.h>
 #include <initguid.h>
@@ -40,7 +41,7 @@
 #pragma comment(lib, "uiautomationcore.lib")
 
 static const wchar_t* kAppName    = L"Tiro";
-static const wchar_t* kAppVersion = L"1.2.0";
+static const wchar_t* kAppVersion = L"1.3.0";
 // A build's true identity is the commit it was compiled from. build_release.bat stamps it
 // into src/gitver.h (generated, ignored) before every build; dirty trees get a -dirty tail.
 // Rebuilding from the same commit always yields the same string - which a build counter never could.
@@ -384,13 +385,15 @@ static const wchar_t* kNotifyClass = L"TiroNotifyWindow";
 
 static void HideEyeball();
 static void ShowEyeball();
+static void RestoreEyeballIfOn();     // defined with the eyeball: the message hide callback
 
-static void HideNotification()
+static void HideNotification(bool restoreEye = true)
 {
     if (!g_notify.hwnd || !g_notify.visible) return;
     KillTimer(g_notify.hwnd, 1);
     ShowWindow(g_notify.hwnd, SW_HIDE);
     g_notify.visible = false;
+    if (restoreEye) RestoreEyeballIfOn();
 }
 
 static void PositionNotification()
@@ -513,7 +516,7 @@ struct Audio {
     HANDLE evt = nullptr;
     HANDLE thread = nullptr;
     volatile LONG stop = 0;
-    // Written by the capture thread, read by the UI timers that animate and re-arm the eyeball.
+    // Written by the capture thread, read by the UI timers that animate the eyeball.
     // eyeRms and meterRms max-hold high-passed voice-band RMS until each timer exchanges them for
     // zero, so a 10 ms syllable peak is never overwritten by a quieter sub-packet before the 33 ms
     // or 100 ms timer wakes up, and silent/stopped streams decay cleanly instead of sticking.
@@ -530,6 +533,7 @@ static Audio g_audio;
 static void CloseCapture();
 static void ResetEyeballMeter(bool full);
 static void SetState(int s);
+static void StopDictation(const wchar_t* why, bool userInitiated = false);
 static void StartEngine();
 static void StopEngine();
 static bool EngineActive();   // engine thread alive? (g_engine is defined further down)
@@ -963,15 +967,13 @@ struct Eyeball {
     void* bits = nullptr;
     int size = 148;
     bool visible = false;
+    bool pressed = false;     // left button went down on the eye: its click is the stop
     double smooth = 0.0;
     double refRms = 0.0;      // ceiling: loudest speech recently seen; slew-limited against pops
     double avgRms = 0.0006;   // floor: speech-gated ambient hum envelope tracker
     double win[16]{};         // 1.6 s of 100 ms snapshots to detect unbroken fan/AC hum
     int winPos = 0;
     int winCount = 0;
-    int voiceTicks = 0;       // consecutive 33 ms ticks of real speech (ignores hum ripples)
-    int rearmTicks = 0;       // consecutive 100 ms ticks above rearm gate
-    ULONGLONG lastVoice = 0;
 };
 static Eyeball g_eye;
 static const wchar_t* kEyeClass = L"TiroEyeballWindow";
@@ -980,8 +982,6 @@ static void ResetEyeballMeter(bool full)
 {
     g_eye.winPos = 0;
     g_eye.winCount = 0;
-    g_eye.voiceTicks = 0;
-    g_eye.rearmTicks = 0;
     for (double& v : g_eye.win) v = 0.0;
     if (full) {
         g_eye.refRms = 0.0;
@@ -992,11 +992,12 @@ static void ResetEyeballMeter(bool full)
 static void HideEyeball()
 {
     if (!g_eye.hwnd || !g_eye.visible) return;
+    // A click that is still down owns the capture; hand it back before the window goes.
+    if (g_eye.pressed) { ReleaseCapture(); g_eye.pressed = false; }
     KillTimer(g_eye.hwnd, IDT_EYE);
     ShowWindow(g_eye.hwnd, SW_HIDE);
     g_eye.visible = false;
     g_eye.smooth = 0.0;
-    g_eye.voiceTicks = 0;
 }
 
 // Draws the eye into the layered DIB and pushes it with per-pixel alpha.
@@ -1103,8 +1104,6 @@ static void RenderEyeball()
     }
 
     POINT origin{};
-    HWND fg = GetForegroundWindow();
-    (void)fg;
     POINT zero{0, 0};
     HMONITOR mon = MonitorFromPoint(zero, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{};
@@ -1125,9 +1124,7 @@ static void ShowEyeball()
     // "Disable Eyeball Animation" in the tray menu: the window is never shown
     // and its render timer never starts, so it costs nothing while disabled.
     if (RegGetDword(L"ShowEye", 1) == 0) return;
-    HideNotification();          // a message always wins over the status pop-up
-    g_eye.lastVoice = GetTickCount64();
-    g_eye.voiceTicks = 0;
+    HideNotification(false);     // a message always wins over the status pop-up
     RenderEyeball();
     ShowWindow(g_eye.hwnd, SW_SHOWNOACTIVATE);
     SetWindowPos(g_eye.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
@@ -1136,13 +1133,20 @@ static void ShowEyeball()
     SetTimer(g_eye.hwnd, IDT_EYE, 33, nullptr);
 }
 
+// A message hides the eye while it is up; when the message expires the On state gets its
+// indicator back, because the eye is the On state's own surface and never a timed pop-up.
+static void RestoreEyeballIfOn()
+{
+    if (g.state == kOn && !g_eye.visible) ShowEyeball();
+}
+
 static void EyeballTick()
 {
     // Balanced halfway between the old 0.004 gate (which starved quiet laptop mics) and a raw
     // whisper floor (which kept the eyeball awake on background room hum): ~150 Hz high-pass
-    // removes DC and mains/fan hum, avgRms tracks the ambient hum envelope itself so hum ripples
-    // stay below 2.0 * avgRms (with a 0.0015 floor), and resetting the 5 s fade clock requires
-    // ~100 ms of real voice energy (3 ticks above 0.10) rather than a single ambient ripple.
+    // removes DC and mains/fan hum, and avgRms tracks the ambient hum envelope itself so hum
+    // ripples stay below 2.0 * avgRms (with a 0.0015 floor). Unlike earlier versions there is
+    // no silence timeout: the eye belongs to the On state and hides only when dictation ends.
     const ULONGLONG now = GetTickCount64();
     const ULONGLONG pktTick = g_audio.lastPacketTick.load(std::memory_order_relaxed);
     const double cur = (pktTick && now - pktTick <= 150)
@@ -1162,20 +1166,73 @@ static void EyeballTick()
     // fast attack, slow release
     g_eye.smooth += (target - g_eye.smooth) * (target > g_eye.smooth ? atk : rel);
 
-    if (target > 0.10) {
-        if (++g_eye.voiceTicks >= 3) g_eye.lastVoice = now;
-    } else {
-        g_eye.voiceTicks = 0;
-    }
-
     RenderEyeball();
+}
 
-    if (now - g_eye.lastVoice > 5000) HideEyeball();
+// Is this client point inside the drawn badge? Anything outside the collar is fully
+// transparent, so a click there belongs to whatever is underneath.
+static bool EyeHitTestClient(HWND hwnd, int x, int y)
+{
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const double half = (rc.right - rc.left) / 2.0;
+    const double dx = x - half, dy = y - half;
+    const double R = (rc.right - rc.left) * 0.42;   // same badge radius RenderEyeball uses
+    return dx * dx + dy * dy <= R * R;
 }
 
 static LRESULT CALLBACK EyeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (msg == WM_TIMER && wp == IDT_EYE) { EyeballTick(); return 0; }
+    switch (msg) {
+    case WM_TIMER:
+        if (wp == IDT_EYE) { EyeballTick(); return 0; }
+        break;
+    case WM_NCHITTEST: {
+        // Per-pixel alpha hides the badge's corners, but a layered window still hit-tests
+        // its whole rectangle. Claim only the drawn circle and let the rest fall through.
+        const LRESULT base = DefWindowProcW(hwnd, msg, wp, lp);
+        if (base != HTCLIENT) return base;
+        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        POINT p{ x, y };
+        ScreenToClient(hwnd, &p);
+        return EyeHitTestClient(hwnd, p.x, p.y) ? HTCLIENT : HTTRANSPARENT;
+    }
+    case WM_SETCURSOR:
+        // The eye is the stop button while it is up: show the hand, not the arrow.
+        if (LOWORD(lp) == HTCLIENT) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    case WM_MOUSEACTIVATE:
+        // Never take activation: the document keeps the caret and the keyboard focus, so
+        // ending dictation from the eye cannot send the next keystroke somewhere else.
+        return MA_NOACTIVATE;
+    case WM_LBUTTONDOWN: {
+        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (!EyeHitTestClient(hwnd, x, y)) return 0;
+        g_eye.pressed = true;
+        SetCapture(hwnd);        // so a button released off the circle still ends the press
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        const bool wasPressed = g_eye.pressed;
+        if (wasPressed) { ReleaseCapture(); g_eye.pressed = false; }
+        // A press that started on the eye and ended anywhere is a click on the eye: the user
+        // reached for the badge to stop, and a small target must not punish a slip. A
+        // button-up with no press on the badge is ignored.
+        if (!wasPressed) return 0;
+        Log(L"INFO", L"eyeball clicked: dictation off");
+        StopDictation(L"the eyeball was clicked", true);
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (g_eye.pressed) g_eye.pressed = false;
+        break;
+    case WM_DESTROY:
+        if (g_eye.pressed) { ReleaseCapture(); g_eye.pressed = false; }
+        break;
+    }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -1183,15 +1240,18 @@ static void InitEyeball()
 {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = EyeProc;             // drives the animation timer; content is pushed
+    wc.lpfnWndProc = EyeProc;             // drives the animation timer and the stop click
     wc.hInstance = g.hInst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
     wc.lpszClassName = kEyeClass;
     RegisterClassExW(&wc);
 
     g_eye.hwnd = CreateWindowExW(
-        // WS_EX_TRANSPARENT: the eyeball is output-only and covers a corner of the
-        // screen, so clicks must fall through to the window under it.
-        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
+        // No WS_EX_TRANSPARENT: the eye is a mouse target now that clicking it ends
+        // dictation. WM_NCHITTEST keeps the transparent corners falling through to the
+        // window underneath, so only the drawn badge answers a click; WS_EX_NOACTIVATE
+        // makes sure the click never takes focus from the document being dictated into.
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
         kEyeClass, L"Tiro", WS_POPUP, 0, 0, g_eye.size, g_eye.size,
         nullptr, nullptr, g.hInst, nullptr);
 
@@ -4780,7 +4840,7 @@ static DWORD WINAPI PolishThread(LPVOID p)
 
 // Single stop path. Anything that ends dictation — the user, device loss, focus loss — goes
 // through here so the teardown order is identical.
-static void StopDictation(const wchar_t* why, bool userInitiated = false)
+static void StopDictation(const wchar_t* why, bool userInitiated)
 {
     if (g.state != kOn) return;
     HideEyeball();
@@ -5195,12 +5255,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (wp == IDT_METER) {
-            // The status pop-up re-arms itself: once it has faded after silence, the next speech
-            // brings it back without touching the toggle. CaptureThread high-passes out DC offset
-            // and mains/fan hum; avgRms tracks the ambient hum envelope itself (not just troughs)
-            // when below speech level - and also steps up if unbroken fan hum stays elevated across
-            // 1.6 s - so background hum settles below 2.0 * avgRms and lets the eyeball fade cleanly
-            // after 5 s; refRms skips the first 180 ms open/hotkey pop window and slew-limits jumps.
+            // The meter keeps the eye's gain honest: CaptureThread high-passes out DC offset
+            // and mains/fan hum; avgRms tracks the ambient hum envelope itself (not just
+            // troughs) when below speech level - and also steps up if unbroken fan hum stays
+            // elevated across 1.6 s - so background hum never pins the lens open; refRms skips
+            // the first 180 ms open/hotkey pop window and slew-limits jumps. The eye itself is
+            // shown and hidden by the state, never by this timer.
             const ULONGLONG now = GetTickCount64();
             const ULONGLONG openTick = g_audio.openTick.load(std::memory_order_relaxed);
             const ULONGLONG pktTick  = g_audio.lastPacketTick.load(std::memory_order_relaxed);
@@ -5240,22 +5300,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 } else {
                     g_eye.refRms *= 0.997;
                 }
-            }
-
-            const double rearm = (std::max)({ 0.0020, g_eye.avgRms * 2.4,
-                                              (std::min)(g_eye.refRms * 0.20,
-                                                         (std::max)(0.006, g_eye.avgRms * 3.2)) });
-            if (g.state == kOn && !g_eye.visible) {
-                if (r > rearm) {
-                    if (++g_eye.rearmTicks >= 2 || r > rearm * 1.5) {
-                        g_eye.rearmTicks = 0;
-                        ShowEyeball();
-                    }
-                } else {
-                    g_eye.rearmTicks = 0;
-                }
-            } else {
-                g_eye.rearmTicks = 0;
             }
 
             double p = g_audio.peak;
@@ -5843,6 +5887,120 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
             argc = 0;
             break;              // fall through to the normal message loop
         }
+        if (debug && !_wcsicmp(argv[i], L"--eyeball-demo")) {
+            // Regression check for the 1.3.0 contract: the eye is the On state's own
+            // indicator - it does not time out - and clicking the badge ends dictation
+            // without taking focus, while a click on its transparent corners falls
+            // through to the window underneath. Everything runs against a window this
+            // process creates, so a failure can never type into the user's work.
+            Log(L"INFO", L"eyeball-demo: begin");
+            KillTimer(g.hwnd, IDT_LOAD);      // no engine boot under the demo
+            WNDCLASSEXW wcd = { sizeof(wcd) };
+            wcd.lpfnWndProc = DefWindowProcW;
+            wcd.hInstance = GetModuleHandleW(nullptr);
+            wcd.lpszClassName = L"TiroEyeballDemo";
+            RegisterClassExW(&wcd);
+            // The demo window has to sit *under* the eye, because the corner check is that a
+            // click on the transparent part falls through to whatever is beneath - and a
+            // window elsewhere on screen would make that click land on the desktop, which
+            // ends dictation by design and would be read as a failure here.
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
+            HWND top = CreateWindowExW(0, wcd.lpszClassName, L"Tiro eyeball demo",
+                                       WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                       mi.rcWork.right - 640, mi.rcWork.bottom - 480,
+                                       620, 460,
+                                       nullptr, nullptr, wcd.hInstance, nullptr);
+            ShowWindow(top, SW_SHOW);
+            for (int t = 0; t < 20 && GetForegroundWindow() != top; ++t) {
+                keybd_event(VK_MENU, 0, 0, 0); keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+                SwitchToThisWindow(top, TRUE);
+                SetForegroundWindow(top);
+                Sleep(100);
+            }
+            auto Pump = [](int ms) {
+                const ULONGLONG end = GetTickCount64() + ms;
+                do {
+                    MSG m;
+                    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                        TranslateMessage(&m); DispatchMessageW(&m);
+                    }
+                    Sleep(10);
+                } while ((long long)(end - GetTickCount64()) > 0);
+            };
+            auto MouseTo = [](int x, int y, DWORD down, DWORD up) {
+                SetCursorPos(x, y);
+                INPUT in[2]{};
+                in[0].type = INPUT_MOUSE; in[0].mi.dwFlags = down;
+                in[1].type = INPUT_MOUSE; in[1].mi.dwFlags = up;
+                SendInput(2, in, sizeof(INPUT));
+            };
+
+            // The eye must be testable even on a machine where the user switched it off.
+            const DWORD savedShowEye = RegGetDword(L"ShowEye", 1);
+            RegSetDword(L"ShowEye", 1);
+
+            char fail[16] = "";
+            int nf = 0;
+            auto Check = [&](bool ok, char tag) {
+                if (!ok && nf < (int)sizeof(fail) - 1) fail[nf++] = tag;
+            };
+
+            Pump(300);
+            Check(GetForegroundWindow() == top, 'F');   // the demo window holds focus
+
+            g.target = top;
+            g.targetFocused = true;
+            g.onAt = GetTickCount64();
+            SetState(kOn);
+            ShowEyeball();
+            Pump(250);
+            Check(g_eye.visible && IsWindowVisible(g_eye.hwnd), 'S');   // shown with the state
+
+            // No silence timeout: five and a half seconds of quiet must not hide it.
+            Pump(5600);
+            Check(g_eye.visible && IsWindowVisible(g_eye.hwnd), 'T');
+
+            RECT rcEye{};
+            GetWindowRect(g_eye.hwnd, &rcEye);
+            const int cx = (rcEye.left + rcEye.right) / 2;
+            const int cy = (rcEye.top + rcEye.bottom) / 2;
+
+            // The rectangle's corner is fully transparent: it must not swallow a click.
+            Check(SendMessageW(g_eye.hwnd, WM_NCHITTEST, 0,
+                               MAKELPARAM(rcEye.left + 2, rcEye.top + 2)) == HTTRANSPARENT, 'P');
+            MouseTo(rcEye.left + 2, rcEye.top + 2, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+            Pump(400);
+            Check(g.state == kOn, 'C');                 // corner click did not stop dictation
+            Check(GetForegroundWindow() == top, 'G');   // and never took focus
+
+            // A message replaces the eye; the eye comes back when the message expires.
+            Notify(L"eyeball demo: this message replaces the eye for five seconds.");
+            Pump(300);
+            Check(!g_eye.visible, 'N');
+            Pump(5600);
+            Check(g_eye.visible && g.state == kOn, 'B');
+
+            // The badge itself is the stop button - and it must not take the caret with it.
+            MouseTo(cx, cy, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+            Pump(500);
+            Check(g.state == kOff, 'K');
+            Check(!g_eye.visible && !IsWindowVisible(g_eye.hwnd), 'H');
+            Check(GetForegroundWindow() == top, 'O');
+
+            RegSetDword(L"ShowEye", savedShowEye);
+            if (g.state == kOn) SetState(kOff);
+            DestroyWindow(top);
+
+            wchar_t b[192];
+            swprintf_s(b, L"eyeball-demo: %ls%hs%ls", nf ? L"FAIL " : L"PASS",
+                       nf ? fail : "", nf ? L" (the letters name the failed checks)" : L"");
+            Log(nf ? L"ERROR" : L"INFO", b);
+            if (argv) LocalFree(argv);
+            CoUninitialize();
+            return nf ? 1 : 0;
+        }
         if (debug && !_wcsicmp(argv[i], L"--selftest") && i + 1 < argc) {
             g.modelFolder = RegGetStr(L"ModelFolder");
             RunSelfTest(argv[i + 1]);
@@ -5859,6 +6017,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                            !_wcsicmp(argv[i], L"--restart") || !_wcsicmp(argv[i], L"--selftest") ||
                            !_wcsicmp(argv[i], L"--live") || !_wcsicmp(argv[i], L"--rewrite-demo") ||
                            !_wcsicmp(argv[i], L"--uia-rewrite") ||
+                           !_wcsicmp(argv[i], L"--eyeball-demo") ||
                            !_wcsicmp(argv[i], L"--probe-focus") ||
                            !_wcsicmp(argv[i], L"--polish-file") || !_wcsicmp(argv[i], L"--polish-tokens");
         if (!debug) {

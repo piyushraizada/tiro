@@ -1,8 +1,8 @@
 # Tiro — Real-Time Dictation for Windows
 
-**Version 1.2.0**
+**Version 1.3.0**
 
-This is the specification for Tiro 1.2.0 as built and shipped. Every number and
+This is the specification for Tiro 1.3.0 as built and shipped. Every number and
 behaviour below is taken from the implementation (`src/main.cpp`,
 `src/punctuation.cpp`), and every requirement has at least one scenario in §7.
 
@@ -39,7 +39,7 @@ recognition, Unicode injection, microphone and model selection, a configurable
 hotkey, optional Startup registration, an optional punctuation rewrite, and the
 diagnostics needed to support all of it.
 
-### 2.2 Out of scope for 1.2.0
+### 2.2 Out of scope for 1.3.0
 
 - Remote Desktop, session switching, resume-from-sleep recovery.
 - Following the Windows default capture device *while* listening (§5.1.5).
@@ -93,20 +93,30 @@ Two classes, never visible together.
 
 | | Eyeball status pop-up | Message notification |
 |---|---|---|
-| When | On turn-on, and whenever audio is heard while On | Any information, warning or error |
+| When | Whenever dictation is On | Any information, warning or error |
 | Content | Animated eyeball, no text | Text only |
 | Backdrop | Transparent, per-pixel alpha | Opaque panel in the current app theme |
 | Size | 148 px square | Measured from the text + 28 px padding, 360×80 minimum |
-| Position | Screen centre | Primary monitor work area, 16 px from right and bottom |
-| Lifetime | While listening with audio | Exactly 5 s |
+| Position | Bottom-right of the primary work area, 16 px from both edges | Primary monitor work area, 16 px from right and bottom |
+| Lifetime | As long as dictation is On | Exactly 5 s |
+| Interaction | The badge is a stop button (hand cursor); the rest of the square is transparent to the mouse | None; clicks pass through |
 
 The eyeball animates on a 33 ms timer and opens with input level (gain 1600,
 attack 750 ms, release 280 ms — registry-tunable). It confirms the
 microphone is being heard; it says nothing about recognition.
 
+The eye belongs to the On state, not to the audio: it appears when dictation
+turns on and stays until dictation ends, so a quiet microphone (or a silent
+dictation) never makes it vanish and then reappear. It is also a **stop
+button**: clicking the badge ends the session exactly as the hotkey does,
+including the drain (§5.9.3), and never takes focus or the caret from the
+document, so the mouse is a third way to end dictation. Only the drawn circle
+answers a click; the transparent corners of the 148 px square belong to
+whatever is underneath.
+
 A message replaces the eyeball at once, is topmost, never takes focus, and
 cannot be clicked or hovered to stay. Its text is also written to the log at
-`INFO`.
+`INFO`. When the message expires the eye returns if dictation is still On.
 
 ### 3.3 Tray menu
 
@@ -127,8 +137,9 @@ folders copied while the app runs appear without a restart.
 | 10 | **About** | Opens §3.4. |
 | 11 | **Exit** | Terminates immediately, no confirmation, from any state. |
 
-There is no start/stop menu item: **left-clicking the icon** toggles dictation,
-and it is the only mouse gesture that does.
+There is no start/stop menu item: **left-clicking the icon** toggles dictation.
+Clicking the eyeball pop-up is the other mouse surface, and it only ever ends a
+session (§3.2).
 
 ### 3.4 About dialog
 
@@ -136,7 +147,7 @@ Modal, centred, opened from the menu or `--debug --about`; it ends dictation
 first. Contents:
 
 ```
-Tiro 1.2.0 (<commit hash>)
+Tiro 1.3.0 (<commit hash>)
 
 Author:     Piyush Raizada
 Vibe coded with Hermes Agent (Nous Research), Qwen/Qwen3.8-Flash-Next,
@@ -337,7 +348,10 @@ dialog instead of toggling dictation.
 2. **Turn-on.** Refused with a notification when no capture device exists.
    Otherwise: restart the engine if it is stopped, open capture, record target
    and focus, set On, show the eyeball.
-3. **User turn-off.** Close capture first, then drain (§5.9.3), then Off.
+3. **User turn-off.** Close capture first, then drain (§5.9.3), then Off. The
+   user has three ways to ask for it: the hotkey, a tray left-click, and a
+   click on the eyeball while it is up. All three are the same stop — the drain
+   still types the last words.
 4. **Forced turn-off.** Focus loss, device loss, engine failure, opening a
    dialog or changing the model stop immediately: injector queue cleared,
    pending audio dropped, capture closed, Off. In-flight words are discarded by
@@ -347,12 +361,15 @@ dialog instead of toggling dictation.
 6. **Click guard.** A turn-on within 500 ms of an automatic focus-loss stop is
    ignored, so the click that moved focus away cannot immediately restart
    dictation.
-7. **Only two toggle surfaces.** Tray left-click and the global hotkey.
+7. **Toggle and stop surfaces.** Tray left-click and the global hotkey toggle
+   either way; a click on the eyeball ends a session and never starts one, and
+   the click never takes focus from the document.
 
 ### 5.6 FR-6 Notifications
 
 1. **One at a time.** A message replaces the current message and the eyeball;
-   a turn-on replaces a message with the eyeball.
+   a turn-on replaces a message with the eyeball; a message that expires while
+   dictation is still On gives the eye back. The eye has no timer of its own.
 2. **Behaviour.** 5 s lifetime, topmost, no activation, no taskbar entry,
    primary monitor, right-aligned 16 px above the work-area bottom, sized to its
    text, never interactive.
@@ -377,9 +394,9 @@ dialog instead of toggling dictation.
 | Diagnostic test | `This is a test notification. It disappears after five seconds.` |
 
 4. **No notification** for: a successful turn-on (the eyeball is the feedback), a
-   user stop, hotkey change or clear, successful microphone or model change,
-   successful Startup shortcut change, engine-ready, About or Exit. All are
-   logged.
+   user stop (hotkey, tray click or an eyeball click), hotkey change or clear,
+   successful microphone or model change, successful Startup shortcut change,
+   engine-ready, About or Exit. All are logged.
 
 ### 5.7 FR-7 Configuration
 
@@ -509,6 +526,7 @@ switches. It grants no privilege, starts no dictation, and touches neither
 | `--selftest <wav>` | Replays a WAV through the real recogniser (§5.11.1) |
 | `--live <wav> [--target <title>]` | Feeds a WAV into the live pipeline in the On state, optionally pinning a window by title, then keeps running |
 | `--rewrite-demo` | One-shot rewrite test against an owned RICHEDIT50W window; logs PASS/FAIL and quits |
+| `--eyeball-demo` | Checks the eye's contract against an owned window - it stays up past five seconds of silence, its transparent corner falls through, a click on the badge stops dictation, and the document keeps the foreground throughout; logs PASS/FAIL and exits 0/1 |
 | `--uia-rewrite` | Types into the window titled `TIRO-UIA-TARGET` (a Chromium page the harness starts), runs the UIA rewrite, logs PASS/FAIL with the stage that refused, closes that window, exits 0/1 |
 | `--polish-file <in> <out>` | Runs the polish model over a UTF-8 file; exit 2 if the model will not load, 3 on I/O failure |
 | `--polish-tokens <in> <out>` | Dumps token ids for verifying the tokenizer |
@@ -572,15 +590,22 @@ once.
 ### 6.6 Notifications
 
 One layered pop-up class for messages and one for the eyeball, both
-`WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT` tool windows: mouse input
-passes through them to the window underneath, so neither can swallow a click on
-something the user is working in. Messages size themselves to their text and
-dismiss on a 5 s timer. The eyeball animates on a 33 ms timer from high-passed
+`WS_EX_NOACTIVATE | WS_EX_TOPMOST` tool windows, so neither can take the
+keyboard focus or the caret from the window being dictated into. Messages are
+also `WS_EX_TRANSPARENT`: they are output-only and every click belongs to
+whatever is underneath. The eye is the opposite - it is a mouse target, so it
+carries no `WS_EX_TRANSPARENT` and instead answers `WM_NCHITTEST` with
+`HTCLIENT` only inside the drawn badge and `HTTRANSPARENT` for the corners of
+its square; a left press that starts on the badge and is released on it is a
+click, and that click is the user stop (§5.9.3) - the session's words are
+still drained and polished. Messages size themselves to their text and dismiss
+on a 5 s timer; when one expires while dictation is On, the eye comes back.
+The eyeball animates on a 33 ms timer from high-passed
 voice-band RMS (stripping DC bias and sub-150 Hz mains/fan hum without altering
 the PCM fed to the recogniser), max-held across capture packets, with a
-speech-gated ambient hum envelope floor, a pop-guarded slew-limited speech
-ceiling, and a 5 s silence fade (reset only by sustained voice, not ambient
-ripples) that re-arms on speech down to quiet mics while staying shut in hum.
+speech-gated ambient hum envelope floor and a pop-guarded slew-limited speech
+ceiling. It has no silence fade: it is shown when dictation turns on and hidden
+when dictation ends, whatever the microphone is doing.
 
 ### 6.7 Optional punctuation rewrite
 
@@ -1040,7 +1065,43 @@ Scenario: Quiet, DC-biased, or pop-prone microphones still drive the eyeball
   Given dictation is On with a low-gain microphone, a constant DC offset, or an initial turn-on pop
   When the user speaks at an intelligible level
   Then the eyeball lens animates across its travel and stays visible past five seconds while speech continues
-  And after fading during five seconds of silence, the next spoken phrase brings the eyeball back
+  And it stays visible through any length of silence, because only the end of dictation hides it
+```
+
+### Feature: The eyeball is the session indicator and the stop button
+*§3.2, FR-5.3, FR-5.7, §6.6*
+
+```gherkin
+Scenario: The eye is up for the whole session
+  Given dictation is On
+  And the microphone is quiet for a minute
+  When the user looks at the screen
+  Then the eyeball is still visible
+  And it disappears only when dictation ends
+
+Scenario: The eye ends dictation without taking the caret
+  Given dictation is On and the caret is in a document
+  When the user clicks the eyeball
+  Then dictation stops with the same drain and polish as the hotkey
+  And the log records "eyeball clicked: dictation off"
+  And the eyeball disappears
+  And the document still holds the focus and the caret
+
+Scenario: The transparent corners are not part of the eye
+  Given dictation is On and the eyeball is visible
+  When the user clicks a corner of the eyeball's square, outside the badge
+  Then the click goes to the window underneath
+  And dictation stays On
+
+Scenario: A message hands the eye back
+  Given dictation is On and the eyeball is visible
+  When an error notification is shown and then expires
+  Then the eyeball is visible again
+
+Scenario: Clicking where the eye would be starts nothing
+  Given dictation is Off
+  When the user clicks the region the eyeball covers while On
+  Then dictation stays Off
 ```
 
 ### Feature: Self-test and diagnostics
@@ -1058,6 +1119,11 @@ Scenario: A diagnostic switch without --debug
   When the application starts with --about and without --debug
   Then the log records "diagnostic switch ignored (needs --debug): --about"
   And the application starts normally
+
+Scenario: The eyeball contract is checked without a human
+  When the application runs with --debug --eyeball-demo
+  Then it logs "eyeball-demo: PASS" and exits 0
+  And a failed check is named in the log instead: "eyeball-demo: FAIL <letters>"
 ```
 
 ### Feature: Single instance and restart
@@ -1376,8 +1442,8 @@ Scenario: A synthetic voice drives the run
 | FR-2 engine | `engine ready in <n> ms`; self-test transcript |
 | FR-3 topology | `core map:` and `core pinning:` lines |
 | FR-4 injection | live dictation; `--rewrite-demo` for the one-shot rewrite |
-| FR-5 state machine | tray icon states and state-change log lines |
-| FR-6 notifications | `--debug --notify`; the message table above |
+| FR-5 state machine | tray icon states and state-change log lines; `--eyeball-demo` for the eye's lifetime and its stop click |
+| FR-6 notifications | `--debug --notify`; `--eyeball-demo` for the message/eye hand-over; the message table above |
 | FR-7 configuration | registry inspection; hotkey dialog behaviour |
 | FR-8 lifecycle | second launch; `--debug` alongside; Restart |
 | FR-9 robustness | self-test; drain log lines; shed warnings |

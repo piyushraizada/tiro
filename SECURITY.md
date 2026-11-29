@@ -19,7 +19,7 @@ Publisher: Piyush Raizada · License: see NOTICE.txt
 | Deciding the separator at the start of a session | UI Automation `TextPattern` / `ValuePattern` on the focused element, falling back to classic `EM_GETSEL` / `EM_GETTEXTRANGE` | Once per session start (and at session stop for the closing-period check), on the window being dictated into | Bounded read of the focused field to check whether a non-space character immediately precedes the caret. Used only to decide whether a space or closing period is needed; never logged, and never stored beyond the session tail character. |
 | Clipboard | none, except the About dialog | About dialog → **Copy details** button, on explicit user click | That button writes diagnostic text and replaces whatever the clipboard held, exactly like any app's Copy button. Tiro never *reads* the clipboard, and the dictation and rewrite paths never touch it. |
 | Global hotkey | `RegisterHotKey` (default Ctrl+Alt+Space) | Always (single toggle key). | Standard shortcut API; no keyboard hooks. |
-| Status overlay window | Layered, topmost, click-through, per-pixel alpha (`WS_EX_LAYERED \| WS_EX_TRANSPARENT`) | Only while dictation is on; can be permanently disabled via tray menu ("Disable Eyeball Animation"). | Draws an animation reflecting microphone loudness. No screen content is read or captured — the window is output-only, and mouse input passes through to whatever is underneath. |
+| Status overlay window (the eye) | Layered, topmost, non-activating, per-pixel alpha (`WS_EX_LAYERED \| WS_EX_NOACTIVATE`), with `WM_NCHITTEST` restricting hit-testing to the drawn badge | Only while dictation is on; can be permanently disabled via tray menu ("Disable Eyeball Animation"). | Draws an animation reflecting microphone loudness and doubles as a stop button: a click on the badge ends dictation without taking focus or the caret from the document, and only the drawn circle answers a click — the transparent corners of its square fall through to whatever is underneath. No screen content is read or captured — the window is output-only. |
 | Message popups | Non-activating, click-through popup (`WS_EX_NOACTIVATE \| WS_EX_TRANSPARENT`) | Transient, on errors/instructions | Auto-dismiss after 5 s. No hooks, no swallowed clicks. |
 | Settings | Registry `HKCU\Software\Tiro` | On change / on use | Per-user only. No HKLM writes at all — the sole other registry touch is a read of the user's own theme key. Every numeric setting is range-checked before use. |
 | Model files | `CreateFileW` on `models\` beside the executable, read-only | At engine load | Nothing is written, copied or cached. Expected SHA-256 values ship inside the model folder as `SHA256SUMS.txt` and are enforced by the release script. |
@@ -53,7 +53,8 @@ writes the dictated words to the log.
 
 The diagnostic switches (`--about`, `--hotkey`, `--notify`, `--startup-toggle`,
 `--restart`, `--selftest <wav>`, `--live <wav>`, `--polish-file`,
-`--polish-tokens`, `--rewrite-demo`, `--uia-rewrite`, `--probe-focus`,
+`--polish-tokens`, `--rewrite-demo`, `--uia-rewrite`, `--eyeball-demo`,
+`--probe-focus`,
 `--target <title>`, `--stop`, `--focus`, `--expect <text>`, `--result <file>`,
 `--mode <name>`) are
 **inert unless `--debug` is also on the command line**, and they grant no

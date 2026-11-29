@@ -66,10 +66,15 @@ Right-click the icon     opens the menu:
 Press the hotkey         same as a left-click (default Ctrl+Alt+Space, and you
                          can change it in Configure Hotkey)
 
-While dictation is on, the eyeball appears when you speak and fades away five
-seconds after you stop. It reappearing means Tiro is hearing you again - it
-never took its ears off. Not your style? Right-click the tray icon and check
-"Disable Eyeball Animation" - it will never appear again unless you uncheck it.
+While dictation is on, the eyeball stays on screen. It is Tiro's "listening"
+light rather than a pop-up, so a quiet room or a pause in your sentence never
+makes it disappear - it goes away when dictation does. To stop dictating
+without reaching for the tray or the keyboard, click the eyeball itself: it
+closes the microphone, types the last words it heard, and then disappears.
+Clicking it never takes the cursor out of your document. Not your style?
+Right-click the tray icon and check "Disable Eyeball Animation" - it will never
+appear again unless you uncheck it, and the hotkey and the tray icon still stop
+dictation.
 
 Text is typed where your cursor is. Under the "Punctuation" submenu, you choose
 how punctuation is handled (your choice applies from the next dictation without
@@ -201,6 +206,9 @@ file. They are meant for whoever is helping you, not for daily use.
                                    window; it must still have focus)
   --debug --rewrite-demo           checks the optional punctuation pass end to
                                    end against a window Tiro creates itself
+  --debug --eyeball-demo           checks the listening eye: it stays up while
+                                   dictation is on, a click on it stops
+                                   dictation, and the document keeps the focus
   --debug --polish-file <in> <out> rewrites a UTF-8 text file with the
                                    optional punctuation model, if installed
   --debug --polish-tokens <in> <out>

@@ -75,11 +75,11 @@ Exit code 0 alone proves nothing, and app.log is shared by every build and
 session on the machine, so prove the line came from this build:
 
 ```bat
-cmd.exe /c findstr /N /C:"startup: Tiro 1.2.0" /C:"selftest final" "%LOCALAPPDATA%\Tiro\logs\app.log"
+cmd.exe /c findstr /N /C:"startup: Tiro 1.3.0" /C:"selftest final" "%LOCALAPPDATA%\Tiro\logs\app.log"
 ```
 
 `/N` numbers the lines, so ordering is visible: take the **last**
-`startup: Tiro 1.2.0 (<hash>)` line whose hash equals the build's `stamp:` (or
+`startup: Tiro 1.3.0 (<hash>)` line whose hash equals the build's `stamp:` (or
 `git rev-parse --short HEAD`); a `selftest final:` line must appear after it.
 Not necessarily immediately - debug mode logs the banner, core pinning,
 `engine ready` and `selftest: 6 s of audio` in between.
@@ -119,6 +119,20 @@ Measured limitation, not a bug to "fix" by guessing: a Chromium **contenteditabl
 exposes no `ValuePattern`, so the UIA rewrite cannot apply there and the sentence
 keeps the speech model's punctuation. `uia-target.html?mode=ce` reproduces it.
 
+### Eyeball test - automated, no clicking
+
+```bat
+cmd.exe /c "bin\Release\Tiro.exe --debug --eyeball-demo"
+```
+
+One window Tiro owns stands in for the document, and eleven checks run against
+the real code path: the eye appears with the On state, is still up after five and
+a half seconds of silence, answers `HTTRANSPARENT` at the corner of its square so
+a click there falls through, hides while a message is up and returns when it
+expires, and stops dictation when its badge is clicked by real injected input
+while the document keeps the foreground throughout. Exit 0 = all passed. A
+failure logs `eyeball-demo: FAIL <letters>`, each letter naming one check.
+
 ## Hard rules
 
 - **Windows x64 only.** Win32 + WASAPI + MSVC. Keep the static `/MT` runtime;
@@ -151,11 +165,11 @@ keeps the speech model's punctuation. `uia-target.html?mode=ce` reproduces it.
 Only at release time, from a clean committed tree:
 
 ```bat
-cmd.exe /c make_release.bat 1.2.0
+cmd.exe /c make_release.bat 1.3.0
 ```
 
 It refuses a dirty tree, tags `v<version>`, stages `Tiro\`, writes
-`build\Tiro-1.2.0-win64.zip`, re-opens the zip to verify the entry list and the
+`build\Tiro-1.3.0-win64.zip`, re-opens the zip to verify the entry list and the
 exe hash, and writes a `.sha256` beside it. Builds are **not** zipped; never
 hand-zip a release.
 
