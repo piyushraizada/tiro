@@ -1,8 +1,8 @@
 # Tiro — Real-Time Dictation for Windows
 
-**Version 1.1.1**
+**Version 1.1.2**
 
-This is the specification for Tiro 1.1.1 as built and shipped. Every number and
+This is the specification for Tiro 1.1.2 as built and shipped. Every number and
 behaviour below is taken from the implementation (`src/main.cpp`,
 `src/punctuation.cpp`), and every requirement has at least one scenario in §7.
 
@@ -39,7 +39,7 @@ recognition, Unicode injection, microphone and model selection, a configurable
 hotkey, optional Startup registration, an optional punctuation rewrite, and the
 diagnostics needed to support all of it.
 
-### 2.2 Out of scope for 1.1.1
+### 2.2 Out of scope for 1.1.2
 
 - Remote Desktop, session switching, resume-from-sleep recovery.
 - Following the Windows default capture device *while* listening (§5.1.5).
@@ -136,7 +136,7 @@ Modal, centred, opened from the menu or `--debug --about`; it ends dictation
 first. Contents:
 
 ```
-Tiro 1.1.1 (<commit hash>)
+Tiro 1.1.2 (<commit hash>)
 
 Author:     Piyush Raizada
 Vibe coded with Hermes Agent (Nous Research), Qwen/Qwen3.8-Flash-Next
