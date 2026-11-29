@@ -613,8 +613,12 @@ caret are compared with what this session dictated, and the selection the
 application reports holding is compared again — so it can only ever remove text
 Tiro wrote. A target that fails either comparison is left exactly as typed.
 Because a surface may put a mark of its own after the dictated span — a period
-its own model streamed last — the span is sought at the caret and at the one or
-two characters behind it; the comparison at each offset is still character for
+its own model streamed last — the span is sought not only at the caret but
+shifted one and two characters in either direction. Every window tried is the
+dictated span's own length, so what moves is its position and never its size: a
+window shortened instead of slid cannot fit the dictated text once a mark has
+arrived behind it, and a surface in that shape is refused forever rather than
+rewritten. The comparison at each window is still character for
 character, so widening the search never widens what may be selected. A surface
 whose caret range arrives late is asked again, within a bounded wait, rather
 than being refused on the first answer. Tiro never borrows the clipboard, in
@@ -1098,6 +1102,16 @@ Scenario: An application that refuses every programmatic replace is still polish
   Then Tiro selects exactly the span this session typed and types the corrected sentence over it
   And the read-back confirms the corrected sentence is the text now on screen
   And no clipboard was touched and no other text in the field changed
+  And the log names the route: "via retype"
+
+Scenario: The surface added a mark behind the dictated span
+  Given Polish is enabled and the target accepts no programmatic replace
+  And the target's own punctuation added a character after the text this session typed
+  When the rewrite looks for the span behind the caret
+  Then the span is sought at the caret and shifted one and two characters in either direction
+  And every window tried is the dictated span's own length
+  And a window whose text matches character for character is selected and retyped
+  And the read-back confirms the corrected sentence is the text now on screen
   And the log names the route: "via retype"
 
 Scenario: A moved caret stops the retype before it can delete anything

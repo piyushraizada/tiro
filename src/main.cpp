@@ -3397,21 +3397,38 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
                 for (int ci = 0; ci < ncand && !matched; ++ci) {
                     // The caret can trail what this session dictated by a character the
                     // surface added after it - a period the speech model streamed last is
-                    // enough. Test each honest offset; the comparison itself stays
-                    // character-for-character, so the span selected is still text this
-                    // session wrote and nothing else.
-                    for (int back = 0; back <= 2 && !matched; ++back) {
+                    // enough - and, less often, sit the other way. What is needed is a
+                    // window the candidate's own length, ending `shift` characters before
+                    // the caret, so BOTH endpoints move together: shifting only the far end
+                    // backwards shortens the span instead of sliding it, which is the
+                    // mistake that made the VS Code chat box refuse forever (measured: a
+                    // 64-character document, a 63-character span read one character too far
+                    // back, and every attempt offered 63, 62 and 61 characters ending at the
+                    // caret - never the 63 characters one step earlier). Test each honest
+                    // shift; the comparison itself stays character-for-character, so the
+                    // span selected is still text this session wrote and nothing else.
+                    const int shifts[5] = { 0, 1, 2, -1, -2 };
+                    for (int si = 0; si < 5 && !matched; ++si) {
+                        const int shift = shifts[si];
                         if (span) { span->Release(); span = nullptr; }
                         if (FAILED(caret->Clone(&span)) || !span) break;
                         kept = cands[ci];
                         int moved = 0;
-                        if (back) {
+                        if (shift) {
                             span->MoveEndpointByUnit(TextPatternRangeEndpoint_End,
-                                                     TextUnit_Character, -back, &moved);
-                            if (moved != back) continue;
+                                                     TextUnit_Character, -shift, &moved);
+                            // An application that clamps the endpoint rather than moving it
+                            // has not given us the window we asked for; that guess is dropped.
+                            // |moved| because the interface is read both ways on this point.
+                            if (moved != -shift && moved != shift) continue;
                         }
-                        span->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character,
-                                                 -(int)kept.size(), &moved);
+                        const int back = (int)kept.size() + shift;
+                        span->MoveEndpointByUnit(TextPatternRangeEndpoint_Start,
+                                                 TextUnit_Character, -back, &moved);
+                        // The Start move is not verified on purpose: a surface that clamps it
+                        // hands back a shorter span, and the character-for-character
+                        // comparison below rejects that. Checking it here would add strictness
+                        // to the path Word and Teams already pass, for no extra safety.
                         BSTR b = nullptr;
                         std::wstring seen;
                         if (SUCCEEDED(span->GetText(-1, &b))) { if (b) { seen = b; SysFreeString(b); } }
