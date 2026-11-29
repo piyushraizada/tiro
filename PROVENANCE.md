@@ -75,12 +75,13 @@ Model source: <https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b>
 
 | `tests/uia-target.html`, `tests/run-rewrite-tests.bat` | Original to this project. A marker-titled page and a three-test runner for the one-shot rewrite. | Original work; no third-party content. |
 | `tests/make-voice.ps1`, `tests/run-app-suite.ps1`, `test/fixtures/voice_suite.wav` | Original to this project. The synthetic-voice fixture (generated with the Windows speech synthesiser, so it carries no recorded voice or third-party audio) and the cross-application runner that feeds it. | Fixture is machine-generated speech from the local Windows voice; the runner is original work. |
+| `tools/check_version_sync.ps1` | Original to this project. The pre-release gate that refuses a version number the exe, resource block, changelog, specification and documented commands do not all agree on. Not shipped in the zip; it runs from the repository only. | Original work; no third-party content. |
 
 ## 7. Re-running this audit
 
 ```bash
 git ls-files | sed 's/.*\.//' | sort | uniq -c | sort -rn     # what kinds of files ship
-python -c "import zipfile;[print(n) for n in zipfile.ZipFile('build/Tiro-1.1.2-win64.zip').namelist()]"
+python -c "import zipfile;[print(n) for n in zipfile.ZipFile('build/Tiro-1.1.3-win64.zip').namelist()]"
 git grep -niE '<character>|<film>|<studio>|<brand>' -- . ':!third_party/*.tar.xz'   # expect nothing
 strings bin/Release/Tiro.exe | grep -iE 'https?://|copyright' | sort -u             # foreign code inside
 ```
