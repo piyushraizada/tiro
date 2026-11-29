@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.2
+
+* **The corrected sentence now arrives in Visual Studio Code.** The editor, the
+  source-control message box and the chat box all receive the polished
+  sentence on every turn, so a full stop no longer has to be touched up by hand
+  in the one place it used to be.
+* **Microsoft Teams' compose box is corrected every turn.** Whether it is the
+  first message of a conversation or the one after it, the sentence you send is
+  the punctuated one.
+* **No pause before the correction appears.** The wait of up to a second that
+  came before a polished sentence in these applications is gone.
+* **A freshly cleared chat box no longer starts with a space.** Clear a compose
+  box and start talking: the sentence begins where you would expect it to.
+* **Rich-text spacing no longer blocks the correction.** Text built from
+  non-breaking spaces is matched correctly, so the sentence is still rewritten
+  instead of being left as the recogniser heard it.
+
 ## 1.1.1
 
 * **The polished sentence now arrives in browsers.** In Chromium-based
@@ -41,11 +58,6 @@
   Windows system folder, model files are checked against pinned hashes when a
   release is built, and the binary is compiled with control-flow and address
   randomisation protection enabled.
-* **Reliable, fast polish in Visual Studio Code and Microsoft Teams.** VS Code's
-  editors and chat box (even without screen-reader mode enabled) and Microsoft
-  Teams' compose box now receive the polished sentence consistently across every
-  turn without a one-second pause, spurious leading spaces on a newly cleared
-  chat box, or mismatches over rich-text spacing.
 
 ## 1.1.0
 

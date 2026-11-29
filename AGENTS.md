@@ -39,8 +39,15 @@ cmd.exe /c build_release.bat
   using **Windows' own** `%SystemRoot%\System32\tar.exe`. Never replace that
   with a bare `tar`: Git/Cygwin/MSYS tars cannot read `.tar.xz` and fail with a
   misleading "Access is denied".
-- `LNK1104: cannot open file '...\bin\Release\Tiro.exe'` means the app is
-  running: `MSYS2_ARG_CONV_EXCL='*' taskkill /IM Tiro.exe /F`
+- When building (or on `LNK1104: cannot open file '...\bin\Release\Tiro.exe'`),
+  you are free to kill the running `Tiro.exe`
+  (`MSYS2_ARG_CONV_EXCL='*' taskkill /IM Tiro.exe /F`), **and once you are done
+  with the build (and verification) you must start `bin\Release\Tiro.exe` up
+  again** (`Start-Process bin\Release\Tiro.exe` or
+  `cmd.exe /c start "" bin\Release\Tiro.exe`). Check the tail of
+  `%LOCALAPPDATA%\Tiro\logs\app.log` afterwards: if a sandboxed agent shell
+  caused `Shell_NotifyIcon(NIM_ADD) failed`, stop that headless process so it
+  does not hold the single-instance mutex and tell the user to start `Tiro.exe`.
 
 ## Speech model
 
@@ -68,11 +75,11 @@ Exit code 0 alone proves nothing, and app.log is shared by every build and
 session on the machine, so prove the line came from this build:
 
 ```bat
-cmd.exe /c findstr /N /C:"startup: Tiro 1.1.1" /C:"selftest final" "%LOCALAPPDATA%\Tiro\logs\app.log"
+cmd.exe /c findstr /N /C:"startup: Tiro 1.1.2" /C:"selftest final" "%LOCALAPPDATA%\Tiro\logs\app.log"
 ```
 
 `/N` numbers the lines, so ordering is visible: take the **last**
-`startup: Tiro 1.1.1 (<hash>)` line whose hash equals the build's `stamp:` (or
+`startup: Tiro 1.1.2 (<hash>)` line whose hash equals the build's `stamp:` (or
 `git rev-parse --short HEAD`); a `selftest final:` line must appear after it.
 Not necessarily immediately - debug mode logs the banner, core pinning,
 `engine ready` and `selftest: 6 s of audio` in between.
@@ -144,11 +151,11 @@ keeps the speech model's punctuation. `uia-target.html?mode=ce` reproduces it.
 Only at release time, from a clean committed tree:
 
 ```bat
-cmd.exe /c make_release.bat 1.1.1
+cmd.exe /c make_release.bat 1.1.2
 ```
 
 It refuses a dirty tree, tags `v<version>`, stages `Tiro\`, writes
-`build\Tiro-1.1.1-win64.zip`, re-opens the zip to verify the entry list and the
+`build\Tiro-1.1.2-win64.zip`, re-opens the zip to verify the entry list and the
 exe hash, and writes a `.sha256` beside it. Builds are **not** zipped; never
 hand-zip a release.
 
