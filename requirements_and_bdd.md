@@ -120,7 +120,7 @@ folders copied while the app runs appear without a restart.
 | 3 | *separator* | |
 | 4 | **Configure Hotkey…** | Opens §3.5. |
 | 5 | **Disable Eyeball Animation** | Checked when the eyeball is off; applies immediately, hiding a visible pop-up. |
-| 6 | **Punctuation ▸** | Submenu with **Off (Speech Model Only)** (checked when `Polish=0`, fresh-install default), **Polish at Stop (In-Place Patch)** (`Polish=1, PolishStyle=0`, default when polish is enabled), and **Polish While Speaking (Lookbehind)** (`Polish=1, PolishStyle=1`). Applies on the next dictation session without a restart; lazily starts loading `models\punctuation` when first enabled. |
+| 6 | **Punctuation ▸** | Submenu with **Built-in (Punctuation Model Off)** (checked when `Polish=0`, fresh-install default), **Auto-Correct After Dictating** (`Polish=1, PolishStyle=0`, default when the model is enabled), and **Auto-Correct While Dictating** (`Polish=1, PolishStyle=1`). Applies on the next dictation session without a restart; lazily starts loading `models\punctuation` when first enabled. |
 | 7 | **Enable at Startup** | Checked while `%APPDATA%\…\Startup\Tiro.lnk` exists, re-derived from the file each time the menu opens. |
 | 8 | *separator* | |
 | 9 | **Restart** | Hands off to a fresh process and exits (§5.8.4). |
@@ -229,7 +229,7 @@ dialog instead of toggling dictation.
    Off, capture is closed: the microphone is not held and no audio reaches the
    model.
 9. **Capture thread.** One thread owns the stream: it waits on the capture event
-   with a 200 ms timeout, drains every packet, and pushes samples to the engine
+   with a 50 ms timeout, drains every packet, and pushes samples to the engine
    queue. Packets flagged `AUDCLNT_BUFFERFLAGS_SILENT` are not pushed.
 
 ### 5.2 FR-2 Transcription engine
@@ -371,8 +371,6 @@ dialog instead of toggling dictation.
 | Capture device lost | `The microphone used for transcription was lost. Dictation stopped.` |
 | Engine failed to load | `Transcription engine failed to load. See the log file.` |
 | Polish enabled, model absent | `Punctuation model not found. It is optional and not part of the download — see README.txt to add it, then restart Tiro.` |
-| Punctuation enabled | `Punctuation will be enabled after Tiro is restarted.` |
-| Punctuation disabled | `Punctuation will be disabled after Tiro is restarted.` |
 | Startup folder unavailable | `Could not find your Startup folder.` |
 | Startup shortcut failed | `Could not create the Startup shortcut.` |
 | Restart hand-off failed | `Could not restart.` |
@@ -396,7 +394,7 @@ seven of them.
 | `HotkeyVk` | REG_DWORD | `32` (Space) | hotkey dialog | Virtual key; 0 = no global hotkey |
 | `ShowEye` | REG_DWORD | `1` | tray toggle | 0 disables the eyeball entirely |
 | `Polish` | REG_DWORD | `0` | tray Punctuation menu | 1 enables punctuation polish from the next dictation |
-| `PolishStyle` | REG_DWORD | `0` | tray Punctuation menu | 0 = Polish at Stop (In-Place Patch, default); 1 = Polish While Speaking (Lookbehind) |
+| `PolishStyle` | REG_DWORD | `0` | tray Punctuation menu | 0 = Auto-Correct After Dictating (default when `Polish=1`); 1 = Auto-Correct While Dictating |
 
 Read-only tuning values (no UI exposes them): `LogText` 0, `RecordWav` 0,
 `PinCores` 1, `Threads` 0 (→1), `PolishThreads` 1, `SilenceRmsPct` 1 (→0.01
@@ -540,7 +538,7 @@ second process except the deliberate restart hand-off.
 ### 6.2 Capture pipeline
 
 `IAudioClient` (shared, event-driven, auto-converted) → capture thread → sample
-queue → engine thread. The capture thread waits on a Windows event with a 200 ms
+queue → engine thread. The capture thread waits on a Windows event with a 50 ms
 timeout, drains every packet, skips silent ones, and pushes 16-bit mono samples.
 
 ### 6.3 Queue and backpressure
@@ -593,7 +591,7 @@ interrupted. With `Polish=1`, a second ONNX model at `models\punctuation\`
 `model_quantized.onnx`) is loaded on a background thread at startup (or lazily
 when first selected in the tray menu). Two behaviours are selectable:
 
-- **Polish While Speaking (Lookbehind, `PolishStyle=1`):** During live speech,
+- **Auto-Correct While Dictating (`PolishStyle=1`):** During live speech,
   ASR tokens accumulate in memory with a 4-word lookbehind window (relaxing to
   1 held word on a ~1 s speech pause so mid-thought pauses do not commit a
   premature period, and flushing completely with a guaranteed closing mark at a
@@ -603,7 +601,7 @@ when first selected in the tray menu). Two behaviours are selectable:
   deletion, or UIA read-back, working in every Windows application (including
   Scintilla and terminals).
 
-- **Polish at Stop (In-Place Patch, `PolishStyle=0`, default when `Polish=1`):**
+- **Auto-Correct After Dictating (`PolishStyle=0`, default when `Polish=1`):**
   Words stream immediately as the speech model hears them. At a **user** stop
   only, the session text is rewritten in process — punctuation
 restored at word ends (with a guaranteed closing mark when the final word ends
@@ -1107,14 +1105,21 @@ Scenario: Off by default
   Then the model's own punctuation is typed and nothing is rewritten
 
 Scenario: Switching punctuation mode applies on the next dictation
-  Given "Off (Speech Model Only)" is checked under Punctuation
-  When the user chooses "Polish at Stop (In-Place Patch)" or "Polish While Speaking (Lookbehind)"
+  Given "Built-in (Punctuation Model Off)" is checked under Punctuation
+  When the user chooses "Auto-Correct After Dictating" or "Auto-Correct While Dictating"
   Then the choice is stored in HKCU\Software\Tiro and models\punctuation begins loading if not yet loaded
   And any dictation currently in progress finishes under its original mode
   And the next dictation session uses the newly selected punctuation mode without restarting Tiro
 
-Scenario: Lookbehind polish streams strictly forward in any application
-  Given "Polish While Speaking (Lookbehind)" is selected and ready
+Scenario: The submenu offers exactly three mutually exclusive choices
+  When the user opens Punctuation in the tray menu
+  Then the items read "Built-in (Punctuation Model Off)", "Auto-Correct After Dictating"
+    and "Auto-Correct While Dictating"
+  And exactly one of them carries the check mark
+  And the checked item reflects HKCU\Software\Tiro\Polish and PolishStyle
+
+Scenario: Auto-Correct While Dictating streams strictly forward in any application
+  Given "Auto-Correct While Dictating" is selected and ready
   When the user dictates a multi-clause sentence and stops with the hotkey
   Then words stream forward roughly four words behind the voice with commas and capitals already in place
   And no selection highlight, Backspace, or backward cursor movement ever occurs
@@ -1122,7 +1127,7 @@ Scenario: Lookbehind polish streams strictly forward in any application
 
 Scenario: Model absent
   Given Polish is enabled but models\punctuation is missing
-  When the application starts
+  When the application starts or the user selects an Auto-Correct mode
   Then the notification explains it is an optional download
   And dictation still works with raw model text
 
@@ -1148,16 +1153,16 @@ Scenario: An unsupported target keeps its text and gains its period
   And the target exposes neither a classic edit control nor a writable UIA value pattern
   When the user stops dictating with the hotkey
   Then the dictated text remains exactly as injected apart from the closing period
-  And the log records "polish: target does not support one-shot replace"
+  And the log records "polish mode: speech-model punctuation (target supports no rewrite route)"
 
 Scenario: An application that refuses every programmatic replace is still polished
   Given Polish is enabled
   And the target refuses EM_REPLACESEL and ignores a UIA value write
   When the session ends and the punctuation model returns a corrected sentence
-  Then Tiro selects exactly the span this session typed and types the corrected sentence over it
+  Then Tiro selects or surgically patches in place the span this session typed
   And the read-back confirms the corrected sentence is the text now on screen
   And no clipboard was touched and no other text in the field changed
-  And the log names the route: "via retype"
+  And the log names the route: "via surgical" or "via retype"
 
 Scenario: EditContext and rich contenteditable surfaces polish across repeated sessions
   Given Polish is enabled without a screen reader running
@@ -1165,7 +1170,7 @@ Scenario: EditContext and rich contenteditable surfaces polish across repeated s
   When the user dictates multiple turns in the same running Tiro process
   Then whole-value SetValue is skipped without stalling or flattening rich content
   And HTML non-breaking spaces and zero-width fillers match the dictated span cleanly
-  And each turn is polished via guarded retype with no duplicate spaces or periods
+  And each turn is polished via guarded patch or retype with no duplicate spaces or periods
   And sending a chat message leaves the next turn's empty input free of any leading space
 
 Scenario: The surface added a mark behind the dictated span
@@ -1176,7 +1181,7 @@ Scenario: The surface added a mark behind the dictated span
   And every window tried is the dictated span's own length
   And a window whose text matches character for character is selected and retyped
   And the read-back confirms the corrected sentence is the text now on screen
-  And the log names the route: "via retype"
+  And the log names the route: "via surgical" or "via retype"
 
 Scenario: A moved caret stops the retype before it can delete anything
   Given Polish is enabled and the target accepts no programmatic replace
@@ -1210,7 +1215,7 @@ Scenario: An unsupported target keeps speech-model punctuation
   And the target does not support the one-shot rewrite or the check times out
   When the user dictates and the speech model supplies punctuation inline
   Then the injected text carries those marks exactly as supplied
-  And the log records "polish mode: speech-model punctuation (target does not support one-shot replace)"
+  And the log records "polish mode: speech-model punctuation (target supports no rewrite route)"
   When the user stops dictating with the hotkey
   Then no polish pass runs
 

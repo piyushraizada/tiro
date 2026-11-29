@@ -583,9 +583,9 @@ static int          g_suiteWaitTicks = 0;   // extra poll ticks while drain/poli
 static const wchar_t* g_rewriteStage = L"none";
 static HRESULT g_rewriteHr = S_OK;
 enum PolishMode {
-    kPolishOff    = 0,   // speech model's own punctuation + closing period
-    kPolishPatch  = 1,   // default when polish is on: stream live, surgical in-place patch at stop
-    kPolishStream = 2    // lookbehind pre-polish: punctuate in memory before typing forward
+    kPolishOff    = 0,   // Built-in: speech model's own punctuation + closing period
+    kPolishPatch  = 1,   // Auto-Correct After Dictating: stream live, surgical in-place patch at stop
+    kPolishStream = 2    // Auto-Correct While Dictating: lookbehind pre-polish before typing forward
 };
 static bool g_polishEnabled = false;
 static std::atomic<int> g_activePolishMode{ kPolishOff };     // latched per session at TurnOn / --live
@@ -856,6 +856,7 @@ static void TurnOn()
     ClearInjectQueue();
     { std::lock_guard<std::mutex> lk(g_polishMu); g_sessionText.clear(); }
     g_polishCancel = true;          // if a polish replacement is still typing, stop it now
+    ++g_sessionGen;
     g.target = PickTarget();
     {
         wchar_t cls[64]{};
@@ -908,7 +909,7 @@ static void TurnOn()
     // MTA worker before the first streaming chunk (~560 ms) finishes decoding.
     g_probePending = true;
     {
-        ModeProbeCtx* ctx = new ModeProbeCtx{ g.target, ++g_sessionGen };
+        ModeProbeCtx* ctx = new ModeProbeCtx{ g.target, g_sessionGen.load() };
         HANDLE probeTh = CreateThread(nullptr, 0, ModeProbeThread, ctx, 0, nullptr);
         if (probeTh) CloseHandle(probeTh);
         else {
@@ -1386,8 +1387,9 @@ static std::string ManifestField(const std::wstring& path, const char* key)
     if (h == INVALID_HANDLE_VALUE) return "";
     char buf[8192]{};
     DWORD got = 0;
-    ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr);
+    BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr);
     CloseHandle(h);
+    if (!ok) return "";
 
     std::string s(buf, got);
     std::string needle = std::string("\"") + key + "\"";
@@ -1481,7 +1483,7 @@ struct Segmenter {
 static std::string g_typed;          // handed to the injector for this utterance
 
 // ---- In-memory lookbehind pre-polish state (kPolishStream mode) --------------
-// When the user selects "Polish While Speaking (Lookbehind)", Tiro holds a short 4-word
+// When the user selects "Auto-Correct While Dictating", Tiro holds a short 4-word
 // lookbehind window in memory (relaxing to 1 word on a ~1 s pause and 0 words at user
 // stop), runs punct::Polish over the session context, and emits already-punctuated words
 // strictly forward. Zero selection, zero deletion, zero backward cursor movement, and
@@ -1520,7 +1522,7 @@ static void SplitSpaceTokens(const std::wstring& s, std::vector<std::wstring>& o
     }
 }
 
-static void AdvanceStreamPolish(size_t holdWords, bool sessionEnd)
+static bool AdvanceStreamPolish(size_t holdWords, bool sessionEnd)
 {
     std::wstring rawSnap;
     size_t committed = 0;
@@ -1528,7 +1530,7 @@ static void AdvanceStreamPolish(size_t holdWords, bool sessionEnd)
     bool prevEnd = true;
     {
         std::lock_guard<std::mutex> lk(g_streamPolMu);
-        if (g_streamRaw.empty()) return;
+        if (g_streamRaw.empty()) return false;
         rawSnap = g_streamRaw;
         committed = g_committedWords;
         lastPolCount = g_lastPolishedWords;
@@ -1539,10 +1541,10 @@ static void AdvanceStreamPolish(size_t holdWords, bool sessionEnd)
     punct::PreprocessWords(rawSnap, procWords);
     const size_t total = procWords.size();
     const size_t need = sessionEnd ? (committed + 1) : (committed + holdWords + 1);
-    if (total < need) return;
-    if (!sessionEnd && holdWords >= 4 && total == lastPolCount) return;
+    if (total < need) return false;
+    if (!sessionEnd && holdWords >= 4 && total == lastPolCount) return false;
 
-    if (!punct::Ready() && !sessionEnd && g_polishLoading) return;
+    if (!punct::Ready() && !sessionEnd && g_polishLoading) return false;
 
     const size_t targetEnd = sessionEnd ? total : (total - holdWords);
     ULONGLONG t0 = GetTickCount64();
@@ -1618,6 +1620,7 @@ static void AdvanceStreamPolish(size_t holdWords, bool sessionEnd)
                    usePol ? L"model" : L"fallback");
         Log(L"INFO", b);
     }
+    return usePol;
 }
 
 // Turning dictation on must not cold-start the model. The stream is resident, and a reset here
@@ -1642,8 +1645,9 @@ static void MarkSessionBoundary()
     g_engine.cutTyped = t.size();
 }
 
-// In Off and Polish-at-Stop modes, raw model output goes straight to the target; in
-// Polish-While-Speaking mode, raw text accumulates in g_streamRaw for lookbehind pre-polish.
+// In Off and Auto-Correct-After-Dictating modes, raw model output goes straight to the
+// target; in Auto-Correct-While-Dictating mode, raw text accumulates in g_streamRaw for
+// lookbehind pre-polish.
 static void DeliverStreamDelta()
 {
     if (!g_engine.rec || !g_engine.stream) return;
@@ -1955,13 +1959,13 @@ static DWORD WINAPI EngineThread(LPVOID)
             const int drainMode = g_activePolishMode.load();
             if (drainMode == kPolishStream) {
                 for (ULONGLONG w0 = GetTickCount64();
-                     !punct::Ready() && g_polishLoading && !g_polishCancel && g.state != kOn &&
+                     !punct::Ready() && g_polishLoading && !g_engine.stop && g.state != kOn &&
                      GetTickCount64() - w0 < 8000; ) {
                     Sleep(50);
                 }
-                AdvanceStreamPolish(0, true);
+                if (AdvanceStreamPolish(0, true))
+                    g_suitePolished = true;
                 ResetStreamPolish();
-                g_suitePolished = true;
                 drainPolish = false;
             }
             // The drain is only over once the words are actually IN the document.
@@ -2089,9 +2093,9 @@ static bool ReadWav16kMono(const std::wstring& path, std::vector<float>& out)
     DWORD size = GetFileSize(h, nullptr);
     std::vector<char> data(size);
     DWORD got = 0;
-    ReadFile(h, data.data(), size, &got, nullptr);
+    BOOL ok = ReadFile(h, data.data(), size, &got, nullptr);
     CloseHandle(h);
-    if (got < 44) return false;
+    if (!ok || got < 44) return false;
 
     auto tag = [&](size_t p, const char* s) { return memcmp(data.data() + p, s, 4) == 0; };
     if (!tag(0, "RIFF") || !tag(8, "WAVE")) return false;
@@ -4163,7 +4167,7 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
         if (IsTerminalSinkClass(cls)) { g_rewriteStage = L"retype:terminal"; break; }
         const bool isEditCtx = LowerCopy(cls).find(L"native-edit-context") != std::wstring::npos;
 
-        struct Cand { std::wstring text; bool stripLead; bool stripTrail; };
+        struct Cand { std::wstring text; bool stripLead = false; bool stripTrail = false; };
         Cand cands[2];
         int ncand = 1;
         cands[0] = { raw, false, false };
@@ -4623,7 +4627,7 @@ static DWORD WINAPI ModeProbeThread(LPVOID p)
     }
     delete ctx;
     if (pm == kPolishStream) {
-        Log(L"INFO", L"polish mode: lookbehind stream (in-memory pre-polish)");
+        Log(L"INFO", L"polish mode: Auto-Correct While Dictating (in-memory lookbehind stream)");
     } else if (pm == kPolishPatch) {
         Log(L"INFO", ok
             ? L"polish mode: punctuation model (target supports a rewrite)"
@@ -4634,7 +4638,7 @@ static DWORD WINAPI ModeProbeThread(LPVOID p)
     return 0;
 }
 
-struct PolishJob { HWND target; std::wstring text; };
+struct PolishJob { HWND target; std::wstring text; unsigned long long gen = 0; };
 
 static void TypeClosingPeriodFallback(HWND target)
 {
@@ -4665,18 +4669,25 @@ static DWORD WINAPI PolishThread(LPVOID p)
     ComMtaScope com;
     struct ActiveGuard { ~ActiveGuard() { g_polishActive = false; } } activeGuard;
     auto* job = (PolishJob*)p;
-    g_polishCancel = false;
+    if (job->gen == g_sessionGen.load()) {
+        g_polishCancel = false;
+    } else {
+        Log(L"INFO", L"polish: cancelled by a new dictation session");
+        delete job;
+        return 0;
+    }
 
     // A dictation right after launch can finish before the 641 MB punctuation model
     // has finished loading on PolishInitThread; wait briefly rather than dropping polish.
     for (ULONGLONG w0 = GetTickCount64();
-         !punct::Ready() && g_polishLoading && !g_polishCancel && g.state != kOn &&
+         !punct::Ready() && g_polishLoading && !g_polishCancel &&
+         job->gen == g_sessionGen.load() && g.state != kOn &&
          GetTickCount64() - w0 < 8000; ) {
         Sleep(50);
     }
     if (!punct::Ready()) {
         Log(L"INFO", L"polish skipped: model not ready yet");
-        TypeClosingPeriodFallback(job->target);
+        if (job->gen == g_sessionGen.load()) TypeClosingPeriodFallback(job->target);
         delete job;
         return 0;
     }
@@ -4700,7 +4711,7 @@ static DWORD WINAPI PolishThread(LPVOID p)
     ULONGLONG dt = GetTickCount64() - t0;
 
     wchar_t b[192];
-    if (g_polishCancel || g.state == kOn) {
+    if (g_polishCancel || job->gen != g_sessionGen.load() || g.state == kOn) {
         Log(L"INFO", L"polish: cancelled by a new dictation session");
         delete job; return 0;
     }
@@ -4942,17 +4953,17 @@ static void HandleCommand(UINT cmd)
     if (cmd == IDM_POLISH_OFF || cmd == IDM_POLISH_PATCH || cmd == IDM_POLISH_STREAM) {
         if (cmd == IDM_POLISH_OFF) {
             RegSetDword(L"Polish", 0);
-            Log(L"INFO", L"punctuation mode set to Off (applies on next dictation)");
+            Log(L"INFO", L"punctuation mode set to Built-in (model off; applies on next dictation)");
         } else if (cmd == IDM_POLISH_PATCH) {
             RegSetDword(L"Polish", 1);
             RegSetDword(L"PolishStyle", 0);
             EnsurePolishInit();
-            Log(L"INFO", L"punctuation mode set to Polish at Stop (in-place patch; applies on next dictation)");
+            Log(L"INFO", L"punctuation mode set to Auto-Correct After Dictating (in-place patch at stop; applies on next dictation)");
         } else {
             RegSetDword(L"Polish", 1);
             RegSetDword(L"PolishStyle", 1);
             EnsurePolishInit();
-            Log(L"INFO", L"punctuation mode set to Polish While Speaking (lookbehind; applies on next dictation)");
+            Log(L"INFO", L"punctuation mode set to Auto-Correct While Dictating (lookbehind; applies on next dictation)");
         }
         if (g.state != kOn) {
             const PolishMode pm = ReadRegistryPolishMode();
@@ -5020,11 +5031,11 @@ static void ShowMenu()
 
     const PolishMode curPol = ReadRegistryPolishMode();
     AppendMenuW(pol, MF_STRING | (curPol == kPolishOff    ? MF_CHECKED : 0),
-                IDM_POLISH_OFF,    L"Off (Speech Model Only)");
+                IDM_POLISH_OFF,    L"Built-in (Punctuation Model Off)");
     AppendMenuW(pol, MF_STRING | (curPol == kPolishPatch  ? MF_CHECKED : 0),
-                IDM_POLISH_PATCH,  L"Polish at Stop (In-Place Patch)");
+                IDM_POLISH_PATCH,  L"Auto-Correct After Dictating");
     AppendMenuW(pol, MF_STRING | (curPol == kPolishStream ? MF_CHECKED : 0),
-                IDM_POLISH_STREAM, L"Polish While Speaking (Lookbehind)");
+                IDM_POLISH_STREAM, L"Auto-Correct While Dictating");
 
     UINT enable = (g.state == kLoading) ? MF_GRAYED : 0;
     AppendMenuW(root, MF_POPUP | enable, (UINT_PTR)mic, L"Select Microphone");
@@ -5138,7 +5149,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (text.empty()) return 0;
         g_polishActive = true;
-        auto* job = new PolishJob{ target, std::move(text) };
+        auto* job = new PolishJob{ target, std::move(text), g_sessionGen.load() };
         HANDLE th = CreateThread(nullptr, 0, PolishThread, job, 0, nullptr);
         if (th) CloseHandle(th);
         else { g_polishActive = false; delete job; }
@@ -5438,9 +5449,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
     InitEyeball();
     InstallForegroundHook();
     StartInjector();
-    // Polish ships OFF on a fresh install; when enabled (Polish=1), PolishStyle=0
-    // defaults to Polish at Stop (surgical in-place patch, Branch 1) and PolishStyle=1
-    // selects Polish While Speaking (4-word lookbehind stream, Branch 2).
+    // The punctuation model ships OFF on a fresh install ("Built-in"). When enabled
+    // (Polish=1), PolishStyle=0 is Auto-Correct After Dictating (surgical in-place patch
+    // at stop) and PolishStyle=1 is Auto-Correct While Dictating (4-word lookbehind).
     {
         const PolishMode initPm = ReadRegistryPolishMode();
         g_activePolishMode = initPm;

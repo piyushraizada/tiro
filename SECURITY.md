@@ -13,7 +13,7 @@ Publisher: Piyush Raizada · License: see NOTICE.txt
 | Behaviour | API | When | Notes |
 |---|---|---|---|
 | Microphone capture | WASAPI `IAudioCaptureClient`, 16 kHz mono | **Only while dictation is on** (user hotkey). Capture is released when off. | No other audio device access. No recording unless explicitly enabled by registry (see Debug recorder). |
-| Typing into the focused window | `SendInput` (batched Unicode keystrokes, plus collapsed-caret `Left`/`Backspace`/`Right` surgical patch keys or `Shift+Left` suffix selection in Polish-at-Stop mode) | Only while the user dictates, when the drained tail is typed at stop, or during the optional guarded Polish-at-Stop pass; input goes only to the window the user clicked into. | The target is pinned when dictation turns on and Tiro checks it is still the foreground window before typing **each segment** and before any polish edit; in Polish-While-Speaking mode words are punctuated in memory before typing so only forward Unicode keystrokes are sent. Windows' own UIPI blocks injection into elevated windows — Tiro cannot type into an admin window. |
+| Typing into the focused window | `SendInput` (batched Unicode keystrokes, plus collapsed-caret `Left`/`Backspace`/`Right` surgical patch keys or `Shift+Left` suffix selection in Auto-Correct After Dictating mode) | Only while the user dictates, when the drained tail is typed at stop, or during the optional guarded Auto-Correct After Dictating pass; input goes only to the window the user clicked into. | The target is pinned when dictation turns on and Tiro checks it is still the foreground window before typing **each segment** and before any polish edit; in Auto-Correct While Dictating mode words are punctuated in memory before typing so only forward Unicode keystrokes are sent. Windows' own UIPI blocks injection into elevated windows — Tiro cannot type into an admin window. |
 | Reading Ctrl/Alt/Shift/Win state | `GetAsyncKeyState` | Momentarily, before typing text that follows a hotkey press or before a guarded `Shift+Left` span selection | Modifier state only — never characters, no key history, nothing while idle. It exists so text or selection keys sent just after Ctrl+Alt+Space are not reinterpreted as shortcuts. |
 | Reading and updating the document | `EM_GETSEL` / `EM_GETTEXTRANGE` / `EM_EXSETSEL` / `EM_REPLACESEL` (classic EDIT, RichEdit) and UI Automation `TextPattern` / `ValuePattern` | Only during the optional punctuation rewrite, on the window the user has just dictated into | The rewrite **reads the span back** before replacing it and aborts unless it matches the text Tiro typed. Nothing is sent anywhere. |
 | Deciding the separator at the start of a session | UI Automation `TextPattern` / `ValuePattern` on the focused element, falling back to classic `EM_GETSEL` / `EM_GETTEXTRANGE` | Once per session start (and at session stop for the closing-period check), on the window being dictated into | Bounded read of the focused field to check whether a non-space character immediately precedes the caret. Used only to decide whether a space or closing period is needed; never logged, and never stored beyond the session tail character. |
@@ -24,7 +24,7 @@ Publisher: Piyush Raizada · License: see NOTICE.txt
 | Settings | Registry `HKCU\Software\Tiro` | On change / on use | Per-user only. No HKLM writes at all — the sole other registry touch is a read of the user's own theme key. Every numeric setting is range-checked before use. |
 | Model files | `CreateFileW` on `models\` beside the executable, read-only | At engine load | Nothing is written, copied or cached. Expected SHA-256 values ship inside the model folder as `SHA256SUMS.txt` and are enforced by the release script. |
 | Autostart (opt-in) | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Tiro.lnk` | Only when the user checks "Enable at Startup" in the tray menu (unchecked removes it) | A plain shell shortcut to Tiro.exe created via IShellLink COM. No registry Run key, no scripts, no scheduled task, no service. Same user scope; removable by the user or by unchecking the menu item. |
-| Files written | Log `AppData\Local\Tiro\logs\app.log`; optional model files `AppData\Local\Tiro\models` | Continuous (log) | No document, clipboard or file-system scanning. A message longer than the log line buffer is truncated, never a crash. |
+| Files written | Log `AppData\Local\Tiro\logs\app.log` | Continuous (log) | No document, clipboard or file-system scanning. Optional models are read from `models\` beside `Tiro.exe`, read-only. A message longer than the log line buffer is truncated, never a crash. |
 
 ## What Tiro does NOT do
 
@@ -54,7 +54,8 @@ writes the dictated words to the log.
 The diagnostic switches (`--about`, `--hotkey`, `--notify`, `--startup-toggle`,
 `--restart`, `--selftest <wav>`, `--live <wav>`, `--polish-file`,
 `--polish-tokens`, `--rewrite-demo`, `--uia-rewrite`, `--probe-focus`,
-`--stop`, `--focus`, `--expect <text>`, `--result <file>`, `--mode <name>`) are
+`--target <title>`, `--stop`, `--focus`, `--expect <text>`, `--result <file>`,
+`--mode <name>`) are
 **inert unless `--debug` is also on the command line**, and they grant no
 privilege: they read and write only the file paths they are given. Two of them
 type: `--rewrite-demo` types into a window it creates itself, and

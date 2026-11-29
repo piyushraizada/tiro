@@ -169,8 +169,10 @@ function Find-Window([string[]] $tokens) {
     return $null
 }
 
-function Set-Polish([int] $v) {
+function Set-Polish([int] $v, [int] $style = 0) {
     New-ItemProperty -Path 'HKCU:\Software\Tiro' -Name Polish -Value $v -PropertyType DWord -Force |
+        Out-Null
+    New-ItemProperty -Path 'HKCU:\Software\Tiro' -Name PolishStyle -Value $style -PropertyType DWord -Force |
         Out-Null
 }
 
@@ -184,9 +186,14 @@ if (-not (Test-Path $Wav)) {
 if (-not (Test-Path $Out)) { New-Item -ItemType Directory -Path $Out | Out-Null }
 
 $hadPolish = $false; $oldPolish = 0
+$hadPolishStyle = $false; $oldPolishStyle = 0
 try {
     $oldPolish = (Get-ItemProperty -Path 'HKCU:\Software\Tiro' -Name Polish -ErrorAction Stop).Polish
     $hadPolish = $true
+} catch { }
+try {
+    $oldPolishStyle = (Get-ItemProperty -Path 'HKCU:\Software\Tiro' -Name PolishStyle -ErrorAction Stop).PolishStyle
+    $hadPolishStyle = $true
 } catch { }
 
 Write-Host ''
@@ -213,7 +220,7 @@ if ($PreflightOnly) { Write-Host 'Preflight only: nothing was typed.'; exit 0 }
 $results = @()
 foreach ($app in $runList) {
     foreach ($mode in @('basic', 'polish')) {
-        if ($mode -eq 'polish') { Set-Polish 1 } else { Set-Polish 0 }
+        if ($mode -eq 'polish') { Set-Polish 1 0 } else { Set-Polish 0 0 }
         # A surface with no caret holds nothing: focus the named element first when the
         # application map names one, and say what happened in the console line so an
         # unreadable row cannot be mistaken for a passing one.
@@ -246,8 +253,16 @@ foreach ($app in $runList) {
 }
 
 # ---- restore the setting the run borrowed -----------------------------------
-if ($hadPolish) { Set-Polish $oldPolish }
-else { Remove-ItemProperty -Path 'HKCU:\Software\Tiro' -Name Polish -ErrorAction SilentlyContinue }
+if ($hadPolish) {
+    New-ItemProperty -Path 'HKCU:\Software\Tiro' -Name Polish -Value $oldPolish -PropertyType DWord -Force | Out-Null
+} else {
+    Remove-ItemProperty -Path 'HKCU:\Software\Tiro' -Name Polish -ErrorAction SilentlyContinue
+}
+if ($hadPolishStyle) {
+    New-ItemProperty -Path 'HKCU:\Software\Tiro' -Name PolishStyle -Value $oldPolishStyle -PropertyType DWord -Force | Out-Null
+} else {
+    Remove-ItemProperty -Path 'HKCU:\Software\Tiro' -Name PolishStyle -ErrorAction SilentlyContinue
+}
 
 # ---- report -----------------------------------------------------------------
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'

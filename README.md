@@ -10,7 +10,7 @@ Most voice-to-text tools send your voice recordings to a server (the cloud). Thi
 *   **Runs on CPU Only:** No graphics card (GPU) needed. If you have a normal Windows PC or laptop, Tiro runs on it — nothing to buy, nothing to upgrade.
 *   **No Installation:** No "Admin Rights" or complicated setups. It is a portable application.
 *   **Fast & Fluid:** Designed to keep up with your natural speaking pace.
-*   **Punctuation, Handled Smartly:** The Nemotron model punctuates your speech as it hears it — periods, question marks, commas — out of the box, no settings, no cloud. With the optional punctuation model, supported applications get a stricter polish that lands in one seamless instant the moment you stop talking.
+*   **Punctuation, Handled Smartly:** **Built-in (Punctuation Model Off)** uses the Nemotron speech model's own punctuation out of the box—no extra files, no cloud. Add the optional punctuation model and choose right from the **Punctuation** tray menu: **Auto-Correct After Dictating** to patch punctuation and capitalisation cleanly in place the moment you stop, or **Auto-Correct While Dictating** to stream already-punctuated text forward in every application, including code editors and terminals.
 *   **Zero Footprint:** It stays out of your way until you need it.
 
 ---

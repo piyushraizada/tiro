@@ -1,7 +1,7 @@
 # Provenance
 
 Every file in this repository and in the release archive, with where it came from and under what
-right it is distributed. Audited 2026-11-27 against commit `0b35c76`.
+right it is distributed. Audited 2026-11-29 for 1.2.0.
 
 The rule that keeps this file honest: **a file with no stated origin does not ship.** When you add
 a file, give it a row here in the same commit - a release with a new asset-extension class and no
@@ -20,10 +20,11 @@ licence the author chose for the whole work (section 2).
 | `Tiro.sln`, `Tiro.vcxproj` | build files |
 | `build_release.bat`, `make_release.bat` | build and release gating |
 | `.gitignore`, `.gitattributes` | repository configuration |
-| `README.md`, `BUILD.md`, `SECURITY.md`, `AGENTS.md`, `CLAUDE.md` | documentation |
+| `README.md`, `BUILD.md`, `SECURITY.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` | documentation |
 | `requirements_and_bdd.md` | the specification |
 | `dist/README.txt`, `dist/NOTICE.txt` | end-user manual and attribution notices |
 | `dist/LICENSE.txt` | a compilation, assembled here, of the third-party texts in section 3 |
+| `dist/licenses/nemotron/LICENSE.txt`, `dist/licenses/nemotron/NOTICE.txt` | fallback Nemotron licence and attribution copies kept beside the repo |
 | `dist/models.sha256` | the pinned SHA-256 of every file in the shipped speech model; `make_release.bat` refuses to package a model that does not match it, and the file ships in the zip as `models/nemotron-0.6b-en/SHA256SUMS.txt` |
 | `tests/uia-target.html` | the browser page the automated rewrite test drives: one `contenteditable` and one `textarea`, titled `TIRO-UIA-TARGET` so `--uia-rewrite` can find it |
 | `tests/run-rewrite-tests.bat` | the automated rewrite regression: classic-edit test, then the Chromium test above; exits non-zero on failure |

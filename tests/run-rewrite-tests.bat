@@ -31,7 +31,7 @@ if exist "%PROFILE%" rmdir /s /q "%PROFILE%"
 set "PAGE=file:///%~dp0uia-target.html"
 
 echo.
-echo === 1/2  classic edit control (RichEdit50W) ===============================
+echo === 1/3  classic edit control (RichEdit50W) ===============================
 "%EXE%" --debug --rewrite-demo
 if errorlevel 1 ( echo TEST 1: FAIL & set "FAILED=1" ) else ( echo TEST 1: PASS )
 

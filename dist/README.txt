@@ -55,9 +55,9 @@ Right-click the icon     opens the menu:
     Animation              speak; untick to bring it back.
   Punctuation              choose how punctuation is handled (applies on
                            your next dictation, no restart needed):
-                             - Off (Speech Model Only) [default]
-                             - Polish at Stop (In-Place Patch)
-                             - Polish While Speaking (Lookbehind)
+                             - Built-in (Punctuation Model Off) [default]
+                             - Auto-Correct After Dictating
+                             - Auto-Correct While Dictating
   Enable at Startup        start Tiro automatically when Windows starts.
   Restart                  relaunch Tiro with your latest settings.
   About                    version, credits and license details.
@@ -71,44 +71,34 @@ seconds after you stop. It reappearing means Tiro is hearing you again - it
 never took its ears off. Not your style? Right-click the tray icon and check
 "Disable Eyeball Animation" - it will never appear again unless you uncheck it.
 
-Text is typed where your cursor is. For punctuation, Tiro decides per
-dictation, per application, who does the punctuating. If the application lets
-Tiro apply a clean one-shot correction, the speech model's own punctuation is
-held back while you dictate and the strict punctuation model rewrites the whole
-sentence once, invisibly, when you stop. If the application does not support
-that, nothing is hidden or rewritten: text arrives exactly as the speech model
-hears it, including its own punctuation ("hello world. it works." arrives with
-the period in place), so you always get at least the punctuation the model
-supplies.
+Text is typed where your cursor is. Under the "Punctuation" submenu, you choose
+how punctuation is handled (your choice applies from the next dictation without
+needing a restart):
 
-There is an optional second pass that
-re-reads the sentence you just dictated and rewrites punctuation and
-capitalisation more strictly ("hello world it works" becomes "Hello world. It
-works."). It uses a separate 645 MB model that is NOT part of this download.
-To add it: open
-https://huggingface.co/Horizon-Labs/punctuation-restoration-base/tree/main,
+  - Built-in (Punctuation Model Off) [default]: words arrive directly as the
+    speech model hears them, including its own punctuation ("hello world. it
+    works." arrives with the period in place), with no extra model loaded.
+  - Auto-Correct After Dictating: words appear immediately as you speak, and
+    when you stop dictating Tiro corrects the sentence it just wrote - patching
+    only the punctuation marks and capital letters that changed, without
+    highlighting or wiping the sentence and without touching the clipboard. If
+    an application refuses in-place edits, the text stays exactly as the speech
+    model supplied it (with a closing period added if needed).
+  - Auto-Correct While Dictating: Tiro holds a short four-word window in
+    memory and punctuates words before typing them, so the words arrive once,
+    already punctuated, and the cursor only ever moves forward - which means
+    it works in every application, including terminals and plain code editors.
+
+Auto-Correct After Dictating and Auto-Correct While Dictating use an optional
+second-pass model (about 645 MB) that is NOT part of this download. To add it:
+open https://huggingface.co/Horizon-Labs/punctuation-restoration-base/tree/main,
 download config.json, LICENSE, NOTICE and tokenizer.json from that page, then
-open the "onnx" folder on the same page and download model_quantized.onnx
-(the big one, ~641 MB) - five files in total. Put them in a new folder named
-"punctuation" inside the
-models folder next to Tiro.exe, and restart. Without those files text is typed
-exactly as the model hears it, and everything
-else works normally - the difference is only the full-sentence rewrite. And
-if the switch is on but the files are missing, Tiro
-says exactly that instead of going quiet.
-It is OFF by default. To try it: right-click the tray icon, open
-"Punctuation", and pick one of the two polish behaviours (your choice takes
-effect on the very next dictation - no restart required):
-  - Polish at Stop (In-Place Patch): words appear immediately as you speak,
-    and when you stop dictating Tiro patches only the punctuation marks and
-    capital letters that changed, without highlighting or wiping the sentence
-    and without touching the clipboard.
-  - Polish While Speaking (Lookbehind): Tiro holds a short four-word window in
-    memory and punctuates words before typing them, so the cursor only ever
-    moves forward and polish works in every application (including terminals
-    and plain code editors).
-Choosing "Off (Speech Model Only)" returns to the speech model's own
-punctuation from the next dictation.
+open the "onnx" folder on the same page and download model_quantized.onnx (the
+big one, ~641 MB) - five files in total. Put them in a new folder named
+"punctuation" inside the models folder next to Tiro.exe. Without those files,
+text is typed exactly as the speech model hears it, and everything else works
+normally - and if you select an Auto-Correct mode while the files are missing,
+Tiro tells you instead of going quiet.
 
 Notifications (an error, an instruction) appear for five seconds and dismiss
 themselves.
