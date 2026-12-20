@@ -86,10 +86,11 @@ holds no administrator rights.
 - Every release publishes a SHA-256 for the zip beside the download, and the
   release script re-hashes the packaged exe against the build output before the
   zip is written.
-- The speech model is pinned: `SHA256SUMS.txt` in `models\nemotron-0.6b-en\`
-  lists the SHA-256 of every model file, the release script refuses to package a
-  model that has changed without a deliberate manifest update, and anyone can
-  re-check it with `certutil -hashfile encoder.int8.onnx SHA256`.
+- The speech model is pinned: `SHA256SUMS.txt` in
+  `models\nemotron-speech-streaming-en-0.6b\` lists the SHA-256 of every model
+  file, the release script refuses to package a model that has changed without
+  a deliberate manifest update, and anyone can re-check it with
+  `certutil -hashfile encoder.onnx SHA256`.
 - The punctuation model is pinned the same way: `SHA256SUMS.txt` in
   `models\punctuation\` covers all five files, and the same gate stops the
   release if any of them changed.
@@ -98,9 +99,8 @@ holds no administrator rights.
 
 | Component | Version | Licence |
 |---|---|---|
-| sherpa-onnx (speech recognition engine) | 2.0.3 | Apache-2.0 |
-| ONNX Runtime (inference) | 1.28.2 runtime, C API level 20 (as shipped inside the sherpa-onnx static package) | MIT |
-| NVIDIA Nemotron streaming ASR model (`nemotron-speech-streaming-en-0.6b`) | 560 ms int8 ONNX export | NVIDIA Open Model License |
+| ONNX Runtime (inference, direct C API) | C API level 20 (vendored header `third_party\include\onnxruntime_c_api.h`) | MIT |
+| NVIDIA Nemotron streaming ASR model (`nemotron-speech-streaming-en-0.6b`) | 560 ms int4 ONNX export, run directly through ONNX Runtime | NVIDIA Open Model License |
 | Horizon-Labs `punctuation-restoration-small` model | current (int8 ONNX) | Apache-2.0 (fine-tune of mmBERT-base, MIT) |
 | Microsoft Visual C++ runtime (/MT) | VS 2022+ toolset | VS redistributable licence terms |
 
