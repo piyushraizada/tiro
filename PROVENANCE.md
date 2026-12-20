@@ -1,7 +1,7 @@
 # Provenance
 
 Every file in this repository and in the release archive, with where it came from and under what
-right it is distributed. Audited 2026-11-29 for 1.4.0.
+right it is distributed. Audited 2026-12-20 for 1.5.0.
 
 The rule that keeps this file honest: **a file with no stated origin does not ship.** When you add
 a file, give it a row here in the same commit - a release with a new asset-extension class and no
@@ -64,8 +64,8 @@ It is forced into Git with `git add -f` because `*.wav` is ignored.
 | Path in the zip | Component | Licence | Obligation and how it is met |
 |---|---|---|---|
 | `Tiro/models/nemotron-speech-streaming-en-0.6b/` | NVIDIA Nemotron speech streaming model, 0.6B, int4 ONNX export (Microsoft ONNX Runtime GenAI build `nemotron-speech-streaming-en-0.6b-generic-cpu:3`) | NVIDIA Open Model License; the int4 export itself is MIT (Microsoft) | full agreement ships as `LICENSE.txt` inside the model folder, and `NOTICE.txt` inside it carries the exact required sentence: *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*. `SHA256SUMS.txt` inside the same folder pins every file's hash, so the weights that ship can be re-verified by anyone holding the zip. |
-| `Tiro/models/punctuation/` | Horizon-Labs `punctuation-restoration-small`, int8 ONNX, the second-pass punctuation model | Apache-2.0 (a fine-tune of MIT-licensed mmBERT-base) | the model's own `LICENSE` and `NOTICE` ship inside its folder, so the Apache-2.0 §4(d) notice travels with the weights, and `NOTICE.txt` at the top of the archive names the model and the mmBERT derivation. `SHA256SUMS.txt` inside the folder pins all five files. The hashes were checked against the publisher's own `SHA256SUMS` on 2026-11-29. |
-| `Tiro/Tiro.exe` | built from this tree; statically links the section 3 components | Apache-2.0 and MIT | both licence texts ship as `LICENSE.txt` at the top of the archive; `dumpbin /dependents` gate proves the build carries no third-party DLL, only their code |
+| `Tiro/models/punctuation/` | Horizon-Labs `punctuation-restoration-small`, int8 ONNX, the second-pass punctuation model | Apache-2.0 (a fine-tune of MIT-licensed mmBERT-small) | the model's own `LICENSE` and `NOTICE` ship inside its folder, so the Apache-2.0 §4(d) notice travels with the weights, and `NOTICE.txt` at the top of the archive names the model and the mmBERT derivation. `SHA256SUMS.txt` inside the folder pins all five files. The hashes were checked against the publisher's own `SHA256SUMS` on 2026-11-29. |
+| `Tiro/Tiro.exe` | built from this tree; statically links ONNX Runtime only (MIT) - no sherpa-onnx code is linked any more | MIT | the licence text ships as `LICENSE.txt` at the top of the archive; `dumpbin /dependents` gate proves the build carries no third-party DLL, only their code |
 | `Tiro/LICENSE.txt`, `Tiro/NOTICE.txt`, `Tiro/README.txt`, `Tiro/SECURITY.md` | documents | assembled here | sections 1 and 3 above |
 
 Model sources: <https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b> and

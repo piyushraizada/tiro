@@ -31,10 +31,10 @@ Punctuation model: Horizon-Labs/punctuation-restoration-small
   Copyright 2026 Horizon Labs
   Apache License, Version 2.0 - see LICENSE.txt, and the model's own NOTICE
   shipped in models/punctuation/.
-  It is a fine-tune of mmBERT-base
-  (https://huggingface.co/jhu-clsp/mmBERT-base), Copyright (c) the mmBERT
-  authors (Johns Hopkins University CLSP), MIT License - see LICENSE.txt;
-  the full derivation notice is in models/punctuation/NOTICE.
+  It is a fine-tune of mmBERT-small
+  (https://huggingface.co/jhu-clsp/mmBERT-small), Copyright (c) the mmBERT
+  authors (Johns Hopkins University CLSP), MIT License - see LICENSE.txt
+  and the full derivation notice in models/punctuation/NOTICE.
 
 Visual C++ runtime (/MT)
   Statically linked under the Microsoft Visual Studio licence terms.
