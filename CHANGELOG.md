@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1
+
+* **Auto-Correct After Dictating now works in Notepad++ and other Scintilla
+  editors.** The rewrite check that runs when you stop dictating silently
+  gave up on these editors and left the speech model's punctuation as
+  typed, so the punctuation model never got a chance to fix it. It now
+  recognises them, waits for the final characters to land, and reads the
+  text back correctly. The three punctuation modes (Off, After Dictating
+  and While Dictating) are covered by an automated test that runs the
+  speech fixture into a fresh, unsaved Notepad++ document for each.
+
 ## 1.5.0
 
 * **The speech engine is now the same model GitHub Copilot uses.** Tiro runs the
