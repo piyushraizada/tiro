@@ -1,5 +1,5 @@
 // Tiro - Windows dictation app. Layer 1: tray shell, state machine, menu, dialogs.
-// Spec: requirements_and_bdd.md (version 1.4.1).
+// Spec: requirements_and_bdd.md (version 1.5.0).
 
 #include <windows.h>
 #include <windowsx.h>          // GET_X_LPARAM / GET_Y_LPARAM for the overlay hit tests
@@ -41,7 +41,7 @@
 #pragma comment(lib, "uiautomationcore.lib")
 
 static const wchar_t* kAppName    = L"Tiro";
-static const wchar_t* kAppVersion = L"1.4.1";
+static const wchar_t* kAppVersion = L"1.5.0";
 // A build's true identity is the commit it was compiled from. build_release.bat stamps it
 // into src/gitver.h (generated, ignored) before every build; dirty trees get a -dirty tail.
 // Rebuilding from the same commit always yields the same string - which a build counter never could.

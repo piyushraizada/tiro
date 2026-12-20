@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.0
+
+* **The speech engine is now the same model GitHub Copilot uses.** Tiro runs the
+  Nemotron streaming model directly through ONNX Runtime (int4), with no
+  sherpa-onnx layer in between. The recognition itself is unchanged in
+  character - streaming, English, on-device - but the download grows from
+  about 675 MB to about 960 MB because this export is larger. Nothing is
+  installed and no administrator rights are needed, exactly as before.
+* **Punctuation comes from the speech model itself.** The new engine decides
+  its own commas, question marks and capitals, so Built-in mode now gives
+  punctuated text. The Auto-Correct modes no longer throw those marks away
+  and re-guess them: they keep the model's punctuation where it exists and
+  only fill the gaps.
+
 ## 1.4.1
 
 * **The listening eye reacts more calmly.** Its glow used to jump to every
