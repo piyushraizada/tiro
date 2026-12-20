@@ -29,6 +29,7 @@ licence the author chose for the whole work (section 2).
 | `dist/punctuation.sha256` | the same for the shipped punctuation model; ships in the zip as `models/punctuation/SHA256SUMS.txt` |
 | `tests/uia-target.html` | the browser page the automated rewrite test drives: one `contenteditable` and one `textarea`, titled `TIRO-UIA-TARGET` so `--uia-rewrite` can find it |
 | `tests/run-rewrite-tests.bat` | the automated rewrite regression: classic-edit test, then the Chromium test above; exits non-zero on failure |
+| `tests/run-polish-modes.ps1` | the three-mode punctuation suite: Off (default, registry keys deleted), Auto-Correct After Dictating, and Auto-Correct While Dictating, fed through `--live` into fresh, unsaved Notepad++ documents; writes a Markdown quality report under `test/results/` and exits non-zero unless all three pass |
 | `tests/caps/*` | capture harness for the venue/overlay checks (frames, montage, runner) |
 | `test/fixtures/punct_selftest.wav` | recorded fixture for `--selftest` |
 
@@ -75,7 +76,7 @@ Model sources: <https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b>
 
 | Path | What it is | Rights |
 |---|---|---|
-| `tests/uia-target.html`, `tests/run-rewrite-tests.bat` | Original to this project. A marker-titled page and a three-test runner for the one-shot rewrite. | Original work; no third-party content. |
+| `tests/uia-target.html`, `tests/run-rewrite-tests.bat`, `tests/run-polish-modes.ps1` | Original to this project. A marker-titled page, a three-test runner for the one-shot rewrite, and the three-mode punctuation runner (Off / After Dictating / While Dictating). | Original work; no third-party content. |
 | `tests/make-voice.ps1`, `tests/run-app-suite.ps1`, `test/fixtures/voice_suite.wav` | Original to this project. The synthetic-voice fixture (generated with the Windows speech synthesiser, so it carries no recorded voice or third-party audio) and the cross-application runner that feeds it. | Fixture is machine-generated speech from the local Windows voice; the runner is original work. |
 | `tools/check_version_sync.ps1` | Original to this project. The pre-release gate that refuses a version number the exe, resource block, changelog, specification and documented commands do not all agree on. Not shipped in the zip; it runs from the repository only. | Original work; no third-party content. |
 

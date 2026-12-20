@@ -3859,6 +3859,26 @@ static std::wstring ReadElementText(IUIAutomationElement* el)
         }
         p->Release();
     }
+    if (out.empty()) {
+        // Scintilla (Notepad++) exposes neither pattern; read its HWND directly.
+        UIA_HWND uiaHwnd = nullptr;
+        if (SUCCEEDED(el->get_CurrentNativeWindowHandle(&uiaHwnd)) && uiaHwnd && IsWindow((HWND)uiaHwnd)) {
+            HWND hwnd = (HWND)uiaHwnd;
+            if (g_debug) {
+                wchar_t wcls[64]{}; GetClassNameW(hwnd, wcls, 64);
+                wchar_t b[160];
+                swprintf_s(b, L"ReadElementText: WM_GETTEXT fallback on hwnd=%p class=%ls", (void*)hwnd, wcls);
+                Log(L"INFO", b);
+            }
+            // Ask for a generous buffer directly: Scintilla's WM_GETTEXTLENGTH
+            // can lag the true length by a character right after typing.
+            {
+                std::vector<wchar_t> buf(200001, 0);
+                if (SendMessageTimeoutW(hwnd, WM_GETTEXT, 200000, (LPARAM)buf.data(), SMTO_ABORTIFHUNG, 300, nullptr))
+                    out = std::wstring(buf.data());
+            }
+        }
+    }
     return out;
 }
 
@@ -4224,7 +4244,7 @@ static void SuiteCheck()
         if (pos != std::wstring::npos && pos > 0)
             seamOk = IsDocSpace(read[pos - 1]) || IsDocSpace(sent[0]);
     }
-    const bool polishReq = (g_suiteMode == L"polish");
+    const bool polishReq = (g_suiteMode == L"polish" || g_suiteMode == L"stream");
     // PASS              the target reads back the sentence (and applied polish in polish mode).
     // PASS_DELIVERED    the keystrokes were delivered in basic mode but accessibility cannot read
     //                   the surface back.
@@ -4728,13 +4748,20 @@ static bool RewriteViaRetype(HWND target, const std::wstring& raw, const std::ws
 
         // Sub-path 2: Keyboard surgical / suffix replacement (VS Code EditContext & WebView2).
         int usedIdx = matchedIdx;
+        // The tail-match poll below is the real safety check; this window only
+        // keeps the fallback from acting long after dictation ended. It must
+        // outlast the drain + model-wait pipeline (up to 8 s), or patch mode
+        // silently degrades on every session.
         if (!typed && !g_polishCancel && g.state != kOn &&
             IsTargetOrOwned(target, GetForegroundWindow()) &&
-            (GetTickCount64() - g_lastDeliverDoneAt.load() <= 3500)) {
+            (GetTickCount64() - g_lastDeliverDoneAt.load() <= 12000)) {
             bool kbVerified = (matched && matchedShift == 0);
             if (!kbVerified && (isEditCtx || lastSeen.empty())) {
-                for (int poll = 0; poll < 5 && !kbVerified; ++poll) {
-                    if (poll) Sleep(40);
+                // SendInput returns before the target processes the last
+                // keystrokes, so a prefix-only read is still landing, not a
+                // mismatch; give it up to 2 s before declaring one.
+                for (int poll = 0; poll < 40 && !kbVerified; ++poll) {
+                    if (poll) Sleep(50);
                     std::wstring cur = StripZeroWidth(ReadElementText(el));
                     while (!cur.empty() && (cur.back() == L'\r' || cur.back() == L'\n'))
                         cur.pop_back();
@@ -4862,6 +4889,11 @@ static bool FocusedUiaTextSelectable(HWND target)
     do {
         if (!ElementInTop(target, el)) break;
         const std::wstring cls = UiaClassName(el);
+        if (g_debug) {
+            wchar_t b[200];
+            swprintf_s(b, L"capability probe: focused element class=%ls", cls.c_str());
+            Log(L"INFO", b);
+        }
         if (IsTerminalSinkClass(cls)) break;
         bool hasSurface = false;
         IUnknown* pat = nullptr;
@@ -4891,7 +4923,7 @@ static bool FocusedUiaTextSelectable(HWND target)
 }
 
 // UIA calls into a misbehaving provider can block for seconds, so the query runs
-// on its own MTA thread and waits at most 700 ms. Heap-allocated and ref-counted
+// on its own MTA thread and waits at most 2500 ms. Heap-allocated and ref-counted
 // so a slow or hung provider can never write onto a caller's dead stack frame.
 struct CapResult { bool oneShot = false; bool retype = false; };
 struct CapProbe {
@@ -4914,6 +4946,11 @@ static DWORD WINAPI CapProbeThread(LPVOID p)
     CapProbe* c = (CapProbe*)p;
     c->oneShot = FocusedUiaValueWritable(c->top);
     c->retype  = FocusedUiaTextSelectable(c->top);
+    if (g_debug) {
+        wchar_t b[160];
+        swprintf_s(b, L"capability probe: oneShot=%d retype=%d", c->oneShot ? 1 : 0, c->retype ? 1 : 0);
+        Log(L"INFO", b);
+    }
     if (c->done) SetEvent(c->done);
     c->Release();
     return 0;
@@ -4935,6 +4972,13 @@ static CapResult ProbeTargetCapabilities(HWND top)
             res.oneShot = true;
             return res;
         }
+        // Scintilla (Notepad++) exposes no UIA Text/Value patterns, so the UIA
+        // probe below would reject it. Its retype route is keyboard-based with
+        // WM_GETTEXT read-back, which Scintilla supports.
+        if (_wcsicmp(cls, L"Scintilla") == 0) {
+            res.retype = true;
+            return res;
+        }
     }
     HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!evt) return res;
@@ -4948,9 +4992,14 @@ static CapResult ProbeTargetCapabilities(HWND top)
         return res;
     }
     CloseHandle(th);
-    if (WaitForSingleObject(probe->done, 700) == WAIT_OBJECT_0) {
+    if (WaitForSingleObject(probe->done, 2500) == WAIT_OBJECT_0) {
         res.oneShot = probe->oneShot;
         res.retype  = probe->retype;
+    } else {
+        // A cold UIA provider (freshly launched app) can take longer than a
+        // probe window to answer; timing out here silently demotes patch mode
+        // to speech-model punctuation for the whole session.
+        Log(L"WARN", L"capability probe: timed out after 2500 ms; target treated as no-rewrite");
     }
     probe->Release();
     return res;
@@ -6163,6 +6212,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
                 // way TurnOn begins it: a fresh sentence, and the punctuation-capability probe
                 // that the stop path waits on. Without this the suite exercises no polish at all.
                 const PolishMode pm = ReadRegistryPolishMode();
+                Log(L"INFO", std::wstring(L"suite: polish mode resolved = ") +
+                    (pm == kPolishOff ? L"off" : pm == kPolishPatch ? L"patch" : L"stream") +
+                    L" (Polish=" + std::to_wstring(RegGetDword(L"Polish", 0)) +
+                    L", PolishStyle=" + std::to_wstring(RegGetDword(L"PolishStyle", 0)) + L")");
                 g_activePolishMode = pm;
                 g_polishEnabled = (pm != kPolishOff);
                 if (g_polishEnabled) EnsurePolishInit();
