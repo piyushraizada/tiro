@@ -667,7 +667,39 @@ std::wstring Polish(const std::wstring& text)
     }
     res.append(proc, prev, std::wstring::npos);
 
-    return Capitalize(res);
+    res = Capitalize(res);
+
+    // Preserve punctuation the input already carries: Preprocess stripped it
+    // for prediction, but the speech model may already have decided the
+    // marks. Keep the input word wherever it ends with a mark, and let the
+    // polisher only fill the gaps. With unpunctuated input every word takes
+    // the polished form, exactly as before.
+    std::vector<std::wstring> inWords, outWords;
+    std::wstring cur;
+    for (wchar_t c : text) {
+        if (iswspace(c)) {
+            if (!cur.empty()) { inWords.push_back(cur); cur.clear(); }
+        } else cur.push_back(c);
+    }
+    if (!cur.empty()) inWords.push_back(cur);
+    cur.clear();
+    for (wchar_t c : res) {
+        if (c == L' ') {
+            if (!cur.empty()) { outWords.push_back(cur); cur.clear(); }
+        } else cur.push_back(c);
+    }
+    if (!cur.empty()) outWords.push_back(cur);
+    if (inWords.size() == outWords.size()) {
+        std::wstring merged;
+        for (size_t i = 0; i < inWords.size(); ++i) {
+            if (!merged.empty()) merged.push_back(L' ');
+            const std::wstring& w = (!inWords[i].empty() && IsMark(inWords[i].back()))
+                                        ? inWords[i] : outWords[i];
+            merged += w;
+        }
+        return merged;
+    }
+    return res;
 }
 
 bool DumpTokens(const std::wstring& text, const std::wstring& outPath)
