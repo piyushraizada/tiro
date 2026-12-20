@@ -1,14 +1,17 @@
 NEMOTRON SPEECH MODEL - NOTICE
 ==============================
 
-Model:       NVIDIA Nemotron streaming ASR (nemotron-speech-streaming-en-0.6b)
-Export:      sherpa-onnx Nemotron streaming transducer, 560 ms chunks, int8 ONNX
+Model:       NVIDIA Nemotron Speech Streaming ASR (nemotron-speech-streaming-en-0.6b)
+Export:      Microsoft ONNX Runtime GenAI build
+             (nemotron-speech-streaming-en-0.6b-generic-cpu:3), 560 ms
+             streaming chunks, int4 ONNX with external .onnx.data weights
 Source:      https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b
 
 Licensed by NVIDIA Corporation under the NVIDIA Open Model License.
 
 The full text of the NVIDIA Open Model License is in LICENSE.txt beside this
-file (and in the package's root LICENSE.txt).
+file (and in the package's root LICENSE.txt). The int4 ONNX export itself
+carries Microsoft's MIT licence.
 
 NVIDIA does not endorse this application. No NVIDIA trademark is used except
 to describe the origin of this model. Outputs generated with the model are

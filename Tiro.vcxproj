@@ -46,7 +46,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>sherpa-onnx-c-api.lib;sherpa-onnx-cxx-api.lib;sherpa-onnx-core.lib;sherpa-onnx-fst.lib;sherpa-onnx-fstfar.lib;sherpa-onnx-kaldifst-core.lib;kaldi-decoder-core.lib;kaldi-hmm-gmm-core.lib;kaldi-native-fbank-core.lib;kaldi-native-io-core.lib;kissfft-float.lib;ssentencepiece_core.lib;utf8proc.lib;onnxruntime.lib;user32.lib;shell32.lib;advapi32.lib;ole32.lib;oleaut32.lib;uuid.lib;comctl32.lib;mmdevapi.lib;shlwapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>onnxruntime.lib;user32.lib;shell32.lib;advapi32.lib;ole32.lib;oleaut32.lib;uuid.lib;comctl32.lib;mmdevapi.lib;shlwapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)third_party\sherpa-onnx-v2.0.3-win-x64-static-MT-Release-no-tts-lib\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
     <ResourceCompile>

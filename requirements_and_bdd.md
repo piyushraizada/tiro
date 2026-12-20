@@ -160,7 +160,7 @@ Log file:
 
 Speech model:       NVIDIA Nemotron — NVIDIA Open Model License
 Punctuation model:  Horizon Labs — Apache License 2.0 (included)
-Speech engine:      sherpa-onnx <runtime version> — Apache License 2.0
+Speech engine:      Nemotron streaming transducer, direct ONNX Runtime
 Inference runtime:  ONNX Runtime <version> — MIT License (statically linked)
 
 Full licence texts in LICENSE.txt and NOTICE.txt beside the executable.
@@ -256,19 +256,20 @@ dialog instead of toggling dictation.
    label; without it the folder name is used. Every other field (`family`,
    `sample_rate`, `language`, `chunk_ms`, `license`, `notice`, `source`) is
    documentation the code never reads.
-2. **One engine.** sherpa-onnx over ONNX Runtime, statically linked, in process,
-   CPU only. No server, no Python, no helper process.
+2. **One engine.** Direct ONNX Runtime C API — encoder, decoder and joint
+   sessions, statically linked, in process, CPU only. No server, no Python,
+   no helper process.
 3. **Load timing.** The model loads once, on a background thread, 1.2 s after
    the message window exists — before the user dictates, so the first toggle is
    not delayed by a cold load. Loading ends the Loading state.
 4. **Residency.** The recogniser survives toggles: a toggle opens or closes
    capture and gates audio. The process therefore holds the model's memory for
    its lifetime and uses no measurable CPU while Off.
-5. **Decoding.** Streaming greedy search, `max_active_paths 4`, feature
-   dimension 80, `model_type = "transducer"`, provider `cpu`. Inference threads
-   default to 1, and sherpa-onnx applies that count to each of the encoder,
-   decoder and joiner sessions, so the shipped default is three inference
-   threads in total.
+5. **Decoding.** Streaming greedy search, feature dimension 128, 560 ms chunks
+   (8960 samples), CPU provider. Inference threads default to 1, applied to
+   each of the encoder, decoder and joint sessions, so the shipped default is
+   three inference threads in total. The mel front-end and decoder state
+   handling follow the ONNX Runtime GenAI Nemotron Speech implementation.
 6. **Streaming delivery.** Audio is decoded in 100 ms slices and each slice's
    new text is typed immediately. The stream is never reset inside a session: a
    pause closes a *log segment*, not the decoder, so the next sentence keeps its
@@ -752,10 +753,10 @@ stands and the reason is logged. Forced stops never polish.
 
 ### 6.8 Packaging
 
-`Tiro.exe` is a single static binary (about 19 MB): `/MT` C runtime, sherpa-onnx,
-ONNX Runtime and the audio stack all linked in. No DLLs, no redistributable
-runtime, no installer. A release build is checked with `dumpbin /dependents` and
-must import only Windows system libraries.
+`Tiro.exe` is a single static binary: `/MT` C runtime, ONNX Runtime
+(`onnxruntime.lib` only) and the audio stack all linked in. No DLLs, no
+redistributable runtime, no installer. A release build is checked with
+`dumpbin /dependents` and must import only Windows system libraries.
 
 The application is unsigned by design; SmartScreen warns on a downloaded copy
 and `README.txt` explains the "More info → Run anyway" path.
@@ -776,7 +777,7 @@ Tiro\
   LICENSE.txt
   NOTICE.txt
   SECURITY.md
-  models\nemotron-0.6b-en\   (manifest, four model files, SHA256SUMS.txt, LICENSE.txt, NOTICE.txt)
+  models\nemotron-speech-streaming-en-0.6b\   (manifest, eight model files, SHA256SUMS.txt, LICENSE.txt, NOTICE.txt)
 ```
 
 The script refuses a dirty tree, creates the `v<version>` tag if absent, checks
@@ -788,8 +789,9 @@ beside the zip. Upload is manual. Development builds produce no zip.
 **Licence obligations.** Nemotron is distributed under the NVIDIA Open Model
 License: recipients must receive the agreement and a notice containing the
 sentence "Licensed by NVIDIA Corporation under the NVIDIA Open Model License",
-and NVIDIA marks may be used only to describe the model's origin. sherpa-onnx is
-Apache-2.0; ONNX Runtime is MIT; the punctuation model is Apache-2.0.
+and NVIDIA marks may be used only to describe the model's origin. The int4
+ONNX export carries Microsoft's MIT licence; ONNX Runtime is MIT; the
+punctuation model is Apache-2.0.
 The zip carries `LICENSE.txt`, `NOTICE.txt` and per-model licence files for
 exactly this reason.
 
@@ -806,7 +808,7 @@ scenarios.
 
 ```gherkin
 Scenario: Engine ready after startup
-  Given a valid model in models\nemotron-0.6b-en
+  Given a valid model in models\nemotron-speech-streaming-en-0.6b
   When the application starts
   Then the tray icon shows the pale loading arc with tooltip "Tiro - starting"
   And the log records "engine ready in <n> ms (threads=1)"

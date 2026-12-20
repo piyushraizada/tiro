@@ -1277,14 +1277,396 @@ static void InitEyeball()
 
 
 // ---------------------------------------------------------------- speech engine
+//
+// NVIDIA Nemotron Speech Streaming 0.6B (English, 16 kHz) run directly on the
+// ONNX Runtime already statically linked into Tiro for punctuation. No
+// sherpa-onnx: the encoder, prediction (decoder) and joint networks are driven
+// here, chunk by chunk, with the mel recipe and streaming state semantics of
+// the model's reference implementation (onnxruntime-genai NemotronSpeech).
+// Feed() consumes samples and decodes every complete 560 ms chunk; Text() is
+// the monotonic transcript so far (greedy search never revises a token).
 
-extern "C" {
-#include "sherpa-onnx-c-api.h"
-}
+#include "onnxruntime_c_api.h"
 
+#include <cmath>
+#include <complex>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+
+static std::string WideToUtf8(const std::wstring& s);   // defined below
+static std::wstring Utf8ToWide(const std::string& s);   // defined below
+
+struct NemotronEngine {
+    static constexpr int kSampleRate = 16000;
+    static constexpr int kChunkSamples = 8960;    // 560 ms
+    static constexpr int kHop = 160;
+    static constexpr int kWin = 400;
+    static constexpr int kNfft = 512;
+    static constexpr int kNMels = 128;
+    static constexpr int kMelCacheFrames = 9;
+    static constexpr int kLayers = 24, kLeftContext = 70, kEncHidden = 1024;
+    static constexpr int kDecLayers = 2, kDecHidden = 640;
+    static constexpr int kBlankId = 1024;
+    static constexpr int kMaxSymbolsPerStep = 10;
+    static constexpr float kPreemph = 0.97f;
+    static constexpr float kLogEps = 5.96046448e-8f;
+    static constexpr int kFramesPerChunk = kChunkSamples / kHop;   // 56
+    static constexpr int kEncFramesPerChunk = kFramesPerChunk / 8; // 7 (subsampling 8)
+
+    const OrtApi* api = nullptr;
+    OrtEnv* env = nullptr;
+    OrtSession* enc = nullptr;
+    OrtSession* dec = nullptr;
+    OrtSession* joi = nullptr;
+    OrtMemoryInfo* mem = nullptr;
+
+    std::vector<std::string> vocab;
+    std::vector<float> melFb;   // [128][257]
+    std::vector<float> hann;    // 400, symmetric
+
+    // Streaming mel state.
+    std::vector<float> overlap;  // last 256 pre-emphasised samples
+    float prevSample = 0.0f;
+    std::vector<float> melCache; // [9][128], zeros first
+    // Encoder caches, threaded through every chunk.
+    std::vector<float> cacheChannel; // [1][24][70][1024]
+    std::vector<float> cacheTime;    // [1][24][1024][8]
+    int64_t cacheLen = 0;
+    // Prediction-network state: only the last emitted token is fed, and the
+    // LSTM update is discarded whenever blank wins.
+    std::vector<float> h, c;     // [2][1][640]
+    int64_t lastToken = kBlankId;
+
+    std::vector<float> pending;  // samples not yet in a complete chunk
+    std::string text;            // monotonic transcript (UTF-8)
+
+    ~NemotronEngine() { Destroy(); }
+
+    void Destroy()
+    {
+        if (joi) api->ReleaseSession(joi);
+        if (dec) api->ReleaseSession(dec);
+        if (enc) api->ReleaseSession(enc);
+        if (mem) api->ReleaseMemoryInfo(mem);
+        if (env) api->ReleaseEnv(env);
+        joi = nullptr; dec = nullptr; enc = nullptr;
+        mem = nullptr; env = nullptr; api = nullptr;
+    }
+
+    static double HzToMel(double hz)
+    {
+        const double kLogStep = std::log(6.4) / 27.0;
+        return hz < 1000.0 ? hz / (200.0 / 3.0) : 15.0 + std::log(hz / 1000.0) / kLogStep;
+    }
+    static double MelToHz(double m)
+    {
+        const double kLogStep = std::log(6.4) / 27.0;
+        return m < 15.0 ? m * (200.0 / 3.0) : 1000.0 * std::exp((m - 15.0) * kLogStep);
+    }
+
+    bool BuildFilterbank()
+    {
+        const int bins = kNfft / 2 + 1;
+        std::vector<double> melF(130);
+        double lo = HzToMel(0.0), hi = HzToMel((double)kSampleRate / 2.0);
+        for (int i = 0; i < 130; ++i) melF[i] = MelToHz(lo + (hi - lo) * i / 129.0);
+        melFb.assign((size_t)kNMels * bins, 0.0f);
+        for (int m = 0; m < kNMels; ++m) {
+            double fdiff0 = melF[m + 1] - melF[m], fdiff1 = melF[m + 2] - melF[m + 1];
+            double norm = 2.0 / (melF[m + 2] - melF[m] + 1e-10);
+            for (int k = 0; k < bins; ++k) {
+                double f = k * (double)kSampleRate / kNfft;
+                double w = std::max(0.0, std::min((f - melF[m]) / (fdiff0 + 1e-10),
+                                                  (melF[m + 2] - f) / (fdiff1 + 1e-10)));
+                melFb[(size_t)m * bins + k] = (float)(w * norm);
+            }
+        }
+        hann.resize(kWin);
+        for (int n = 0; n < kWin; ++n)
+            hann[n] = (float)(0.5 - 0.5 * std::cos(2.0 * std::acos(-1.0) * n / (kWin - 1)));
+        return true;
+    }
+
+    // Iterative radix-2 FFT, in place (n must be a power of two).
+    static void Fft(std::vector<std::complex<float>>& a)
+    {
+        int n = (int)a.size();
+        for (int i = 1, j = 0; i < n; ++i) {
+            int bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) std::swap(a[i], a[j]);
+        }
+        for (int len = 2; len <= n; len <<= 1) {
+            float ang = (float)(-2.0 * std::acos(-1.0) / len);
+            std::complex<float> wlen(std::cos(ang), std::sin(ang));
+            for (int i = 0; i < n; i += len) {
+                std::complex<float> w(1.0f, 0.0f);
+                for (int j = 0; j < len / 2; ++j) {
+                    std::complex<float> u = a[i + j], v = a[i + j + len / 2] * w;
+                    a[i + j] = u + v;
+                    a[i + j + len / 2] = u - v;
+                    w *= wlen;
+                }
+            }
+        }
+    }
+
+    // 8960 pre-chunk samples -> 56 mel frames, frame-major [56][128].
+    std::vector<float> MelProcess(const float* chunk)
+    {
+        std::vector<float> pe(kChunkSamples);
+        for (int i = 0; i < kChunkSamples; ++i) {
+            float prev = i == 0 ? prevSample : chunk[i - 1];
+            pe[i] = chunk[i] - kPreemph * prev;
+        }
+        prevSample = chunk[kChunkSamples - 1];
+        overlap = std::vector<float>(pe.end() - 256, pe.end());   // next chunk's left pad
+        std::vector<float> padded = overlap;                      // 256-sample zero overlap
+        padded.insert(padded.end(), pe.begin(), pe.end());
+        padded.insert(padded.end(), 56, 0.0f);                    // win_offset
+        std::vector<float> frames((size_t)kFramesPerChunk * kNMels);
+        std::vector<std::complex<float>> spec(kNfft);
+        const int bins = kNfft / 2 + 1;
+        for (int t = 0; t < kFramesPerChunk; ++t) {
+            std::fill(spec.begin(), spec.end(), std::complex<float>(0.0f, 0.0f));
+            for (int n = 0; n < kWin; ++n)
+                spec[n] = std::complex<float>(padded[t * kHop + 56 + n] * hann[n], 0.0f);
+            Fft(spec);
+            for (int m = 0; m < kNMels; ++m) {
+                double acc = 0.0;
+                for (int k = 0; k < bins; ++k)
+                    acc += melFb[(size_t)m * bins + k] * (double)(std::norm(spec[k]));
+                frames[(size_t)t * kNMels + m] = (float)std::log(acc + kLogEps);
+            }
+        }
+        return frames;
+    }
+
+    // Wraps a caller-owned buffer; the buffer must outlive the Run that uses it.
+    OrtValue* MakeTensor(const int64_t* dims, size_t nDims, ONNXTensorElementDataType type,
+                         void* data, size_t byteCount)
+    {
+        OrtValue* v = nullptr;
+        if (api->CreateTensorWithDataAsOrtValue(mem, data, byteCount, dims, nDims, type, &v) != nullptr)
+            return nullptr;
+        return v;
+    }
+
+    bool RunSession(OrtSession* sess, const char* const* inNames, std::vector<OrtValue*>& inputs,
+                    const char* const* outNames, int nOut, std::vector<OrtValue*>& outputs)
+    {
+        outputs.assign((size_t)nOut, nullptr);
+        if (api->Run(sess, nullptr, inNames, inputs.data(), inputs.size(), outNames, nOut, outputs.data()) != nullptr)
+            return false;
+        return true;
+    }
+
+    std::vector<float> CopyFloats(OrtValue* v) const
+    {
+        OrtTensorTypeAndShapeInfo* shape = nullptr;
+        api->GetTensorTypeAndShape(v, &shape);
+        size_t rank = 0, n = 1;
+        if (shape && api->GetDimensionsCount(shape, &rank) == nullptr) {
+            std::vector<int64_t> dims(rank);
+            if (api->GetDimensions(shape, dims.data(), rank) == nullptr)
+                for (int64_t d : dims) n *= (size_t)d;
+        }
+        if (shape) api->ReleaseTensorTypeAndShapeInfo(shape);
+        void* p = nullptr;
+        api->GetTensorMutableData(v, &p);
+        const float* d = static_cast<const float*>(p);
+        return std::vector<float>(d, d + n);
+    }
+    int64_t CopyInt64(OrtValue* v) const
+    {
+        void* p = nullptr;
+        api->GetTensorMutableData(v, &p);
+        return static_cast<const int64_t*>(p)[0];
+    }
+
+    void AppendToken(int64_t id)
+    {
+        if (id < 0 || (size_t)id >= vocab.size()) return;
+        const std::string& tok = vocab[(size_t)id];
+        // U+2581 (bytes E2 96 81) is a word boundary: a space, except at the very start.
+        if (tok.size() >= 3 && (unsigned char)tok[0] == 0xE2 && (unsigned char)tok[1] == 0x96 &&
+            (unsigned char)tok[2] == 0x81) {
+            if (!text.empty()) text.push_back(' ');
+            text.append(tok, 3, tok.size() - 3);
+        } else {
+            text += tok;
+        }
+    }
+
+    void ProcessChunk(const float* chunk)
+    {
+        std::vector<float> frames = MelProcess(chunk);
+        // Encoder input: 9 cached frames + 56 new frames.
+        std::vector<float> in;
+        in.reserve((size_t)(kMelCacheFrames + kFramesPerChunk) * kNMels);
+        in.insert(in.end(), melCache.begin(), melCache.end());
+        in.insert(in.end(), frames.begin(), frames.end());
+        const char* encIn[5] = { "audio_signal", "length", "cache_last_channel",
+                                 "cache_last_time", "cache_last_channel_len" };
+        const char* encOut[5] = { "outputs", "encoded_lengths", "cache_last_channel_next",
+                                  "cache_last_time_next", "cache_last_channel_len_next" };
+        int64_t dIn[5][5] = { {1, kMelCacheFrames + kFramesPerChunk, kNMels},
+                              {1}, {1, kLayers, kLeftContext, kEncHidden},
+                              {1, kLayers, kEncHidden, 8}, {1} };
+        int64_t lenVal = kMelCacheFrames + kFramesPerChunk;
+        std::vector<OrtValue*> inputs = {
+            MakeTensor(dIn[0], 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, in.data(), in.size() * sizeof(float)),
+            MakeTensor(dIn[1], 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &lenVal, sizeof(int64_t)),
+            MakeTensor(dIn[2], 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, cacheChannel.data(), cacheChannel.size() * sizeof(float)),
+            MakeTensor(dIn[3], 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, cacheTime.data(), cacheTime.size() * sizeof(float)),
+            MakeTensor(dIn[4], 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &cacheLen, sizeof(int64_t)),
+        };
+        std::vector<OrtValue*> outputs;
+        if (!RunSession(enc, encIn, inputs, encOut, 5, outputs)) return;
+        std::vector<float> encOutData = CopyFloats(outputs[0]);
+        // int64 encoded_lengths
+        int64_t encLen = CopyInt64(outputs[1]);
+        cacheChannel = CopyFloats(outputs[2]);
+        cacheTime = CopyFloats(outputs[3]);
+        cacheLen = CopyInt64(outputs[4]);
+        for (OrtValue* v : inputs) if (v) api->ReleaseValue(v);
+        for (OrtValue* v : outputs) if (v) api->ReleaseValue(v);
+        if (encLen > kEncFramesPerChunk) encLen = kEncFramesPerChunk;
+
+        // Slide the mel cache: last 9 frames of this chunk.
+        melCache.assign(frames.end() - (size_t)kMelCacheFrames * kNMels, frames.end());
+
+        const char* decIn[3] = { "targets", "h_in", "c_in" };
+        const char* decOut[3] = { "decoder_output", "h_out", "c_out" };
+        const char* joiIn[2] = { "encoder_output", "decoder_output" };
+        const char* joiOut[1] = { "joint_output" };
+        for (int64_t t = 0; t < encLen; ++t) {
+            for (int step = 0; step < kMaxSymbolsPerStep; ++step) {
+                int64_t dT[2] = {1, 1};
+                int64_t dH[3] = {kDecLayers, 1, kDecHidden};
+                std::vector<OrtValue*> dInputs = {
+                    MakeTensor(dT, 2, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &lastToken, sizeof(int64_t)),
+                    MakeTensor(dH, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, h.data(), h.size() * sizeof(float)),
+                    MakeTensor(dH, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, c.data(), c.size() * sizeof(float)),
+                };
+                std::vector<OrtValue*> dOuts;
+                if (!RunSession(dec, decIn, dInputs, decOut, 3, dOuts)) return;
+                std::vector<float> decOutData = CopyFloats(dOuts[0]);  // [1][640][1]
+                std::vector<float> hNew = CopyFloats(dOuts[1]);
+                std::vector<float> cNew = CopyFloats(dOuts[2]);
+                for (OrtValue* v : dInputs) if (v) api->ReleaseValue(v);
+
+                int64_t dE[3] = {1, 1, kEncHidden};
+                int64_t dD[3] = {1, 1, kDecHidden};
+                std::vector<OrtValue*> jInputs = {
+                    MakeTensor(dE, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, encOutData.data() + (size_t)t * kEncHidden, kEncHidden * sizeof(float)),
+                    MakeTensor(dD, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, decOutData.data(), kDecHidden * sizeof(float)),
+                };
+                std::vector<OrtValue*> jOuts;
+                if (!RunSession(joi, joiIn, jInputs, joiOut, 1, jOuts)) return;
+                std::vector<float> jData = CopyFloats(jOuts[0]);       // [1][1][1][vocab]
+                for (OrtValue* v : jInputs) if (v) api->ReleaseValue(v);
+                for (OrtValue* v : jOuts) if (v) api->ReleaseValue(v);
+                for (OrtValue* v : dOuts) if (v) api->ReleaseValue(v);
+
+                int best = 0;
+                for (size_t k = 1; k < jData.size(); ++k)
+                    if (jData[k] > jData[(size_t)best]) best = (int)k;
+                if (best == kBlankId) break;   // discard hNew/cNew, keep prior state
+                h = std::move(hNew);
+                c = std::move(cNew);
+                lastToken = best;
+                AppendToken(best);
+            }
+        }
+    }
+
+    void Reset()
+    {
+        overlap.assign(256, 0.0f);
+        prevSample = 0.0f;
+        melCache.assign((size_t)kMelCacheFrames * kNMels, 0.0f);
+        cacheChannel.assign((size_t)kLayers * kLeftContext * kEncHidden, 0.0f);
+        cacheTime.assign((size_t)kLayers * kEncHidden * 8, 0.0f);
+        cacheLen = 0;
+        h.assign((size_t)kDecLayers * kDecHidden, 0.0f);
+        c.assign((size_t)kDecLayers * kDecHidden, 0.0f);
+        lastToken = kBlankId;
+        pending.clear();
+        text.clear();
+    }
+
+    void Feed(const float* p, size_t n)
+    {
+        pending.insert(pending.end(), p, p + n);
+        while (pending.size() >= (size_t)kChunkSamples) {
+            ProcessChunk(pending.data());
+            pending.erase(pending.begin(), pending.begin() + kChunkSamples);
+        }
+    }
+
+    void Flush()
+    {
+        if (pending.empty()) return;
+        std::vector<float> chunk((size_t)kChunkSamples, 0.0f);
+        std::copy(pending.begin(), pending.end(), chunk.begin());
+        pending.clear();
+        ProcessChunk(chunk.data());
+    }
+
+    bool Load(const std::wstring& dir, const std::string& enc, const std::string& dec,
+              const std::string& joi, const std::string& tok, int threads)
+    {
+        const OrtApiBase* base = OrtGetApiBase();
+        for (unsigned v = ORT_API_VERSION; v >= 1 && !api; --v) api = base->GetApi(v);
+        if (!api) return false;
+        if (api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "tiro-nemotron", &env) != nullptr) return false;
+        if (!BuildFilterbank()) return false;
+
+        auto makeSession = [&](const std::string& file, OrtSession** out) -> bool {
+            std::wstring path = dir + L"\\" + Utf8ToWide(file);
+            OrtSessionOptions* opts = nullptr;
+            if (api->CreateSessionOptions(&opts) != nullptr) return false;
+            api->SetIntraOpNumThreads(opts, threads);
+            api->SetInterOpNumThreads(opts, 1);
+            api->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
+            bool ok = api->CreateSession(env, path.c_str(), opts, out) == nullptr;
+            api->ReleaseSessionOptions(opts);
+            return ok;
+        };
+        if (!makeSession(enc, &this->enc) || !makeSession(dec, &this->dec) ||
+            !makeSession(joi, &this->joi)) return false;
+        if (api->CreateCpuMemoryInfo(OrtDeviceAllocator, OrtMemTypeDefault, &mem) != nullptr)
+            return false;
+
+        // Vocab: one token per line, id = line index.
+        HANDLE h = CreateFileW((dir + L"\\" + Utf8ToWide(tok)).c_str(), GENERIC_READ,
+                               FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER li;
+        if (!GetFileSizeEx(h, &li) || li.QuadPart <= 0) { CloseHandle(h); return false; }
+        std::string raw((size_t)li.QuadPart, '\0');
+        DWORD got = 0;
+        if (!ReadFile(h, raw.data(), (DWORD)raw.size(), &got, nullptr)) { CloseHandle(h); return false; }
+        CloseHandle(h);
+        raw.resize(got);
+        size_t pos = 0;
+        while (pos <= raw.size()) {
+            size_t eol = raw.find('\n', pos);
+            std::string line = raw.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            vocab.push_back(line);
+            if (eol == std::string::npos) break;
+            pos = eol + 1;
+        }
+        if ((int)vocab.size() <= kBlankId) return false;
+
+        Reset();
+        return true;
+    }
+};
 
 struct Engine {
     std::mutex mu;
@@ -1293,8 +1675,7 @@ struct Engine {
     bool stop = false;
     bool active = false;
     HANDLE thread = nullptr;
-    const SherpaOnnxOnlineRecognizer* rec = nullptr;
-    const SherpaOnnxOnlineStream* stream = nullptr;
+    NemotronEngine* engine = nullptr;   // direct-ORT Nemotron; engine thread only
     unsigned long long samplesSinceCut = 0;   // for log segments only; the stream is never reset mid-dictation
     size_t cutTyped = 0;                 // g_typed length at the last log split or session start
     // A user-initiated stop drains instead of dropping. Set by StopDictation after
@@ -1471,8 +1852,8 @@ static std::string ManifestField(const std::wstring& path, const char* key)
 
 // ---------------------------------------------------------------- segment boundary
 //
-// sherpa-onnx only evaluates its endpoint rule after a decode, and a decode needs a whole
-// 560 ms chunk of this model's streaming window. A pause is therefore noticed up to ~0.6 s
+// The engine only decodes a whole 560 ms chunk of this model's streaming window, so a
+// pause is noticed up to ~0.6 s
 // late, and by then the beginning of the user's *next* burst is already inside the stream, so
 // OnlineStreamReset throws it away and the user loses their first words. The same reset fired
 // on the blanks the model emits inside a phrase lands in the middle of the ongoing burst and
@@ -1694,19 +2075,15 @@ static bool AdvanceStreamPolish(size_t holdWords, bool sessionEnd)
 // whatever the previous session left behind is history, and this session only ever types text
 // that appears after the mark.
 //
-// ENGINE THREAD ONLY. The sherpa stream is not thread-safe and g_typed has no other guard, so
+// ENGINE THREAD ONLY. The engine is not thread-safe and g_typed has no other guard, so
 // calling this from the UI thread (as it once was) races a decode in progress. The UI asks for
 // the mark instead and waits, bounded, for the engine to make it - see TurnOn.
 static void MarkSessionBoundary()
 {
     ResetStreamPolish();
-    if (!g_engine.rec || !g_engine.stream) { g_engine.cutTyped = 0; return; }
-    const SherpaOnnxOnlineRecognizerResult* r =
-        SherpaOnnxGetOnlineStreamResult(g_engine.rec, g_engine.stream);
-    if (!r) { g_engine.cutTyped = 0; return; }
-    std::string t = r->text ? r->text : "";
-    SherpaOnnxDestroyOnlineRecognizerResult(r);
-    if (g_typed.size() > t.size()) g_typed = t;   // stream (re)created: g_typed is stale
+    if (!g_engine.engine) { g_engine.cutTyped = 0; return; }
+    std::string t = g_engine.engine->text;
+    if (g_typed.size() > t.size()) g_typed = t;   // engine reset: g_typed is stale
     g_engine.cutTyped = t.size();
 }
 
@@ -1715,11 +2092,8 @@ static void MarkSessionBoundary()
 // lookbehind pre-polish.
 static void DeliverStreamDelta()
 {
-    if (!g_engine.rec || !g_engine.stream) return;
-    const SherpaOnnxOnlineRecognizerResult* r =
-        SherpaOnnxGetOnlineStreamResult(g_engine.rec, g_engine.stream);
-    std::string cur = (r && r->text) ? r->text : "";
-    if (r) SherpaOnnxDestroyOnlineRecognizerResult(r);
+    if (!g_engine.engine) return;
+    std::string cur = g_engine.engine->text;
     if (cur.size() <= g_typed.size()) {
         if (cur.size() < g_typed.size())
             Log(L"WARN", L"decoder: result shrank mid-utterance; the extra text stays typed");
@@ -1745,10 +2119,10 @@ static void DeliverStreamDelta()
     g_uttStarted = true;
 }
 
-static bool CreateRecognizer()
+static bool CreateEngine()
 {
     Log(L"INFO", PinToPcores());
-    if (g_engine.rec) return true;      // resident across toggles
+    if (g_engine.engine) return true;      // resident across toggles
 
     std::wstring folder = g.modelFolder;
     if (folder.empty()) {
@@ -1758,6 +2132,15 @@ static bool CreateRecognizer()
     }
     std::wstring dir = ExeDir() + L"\\models\\" + folder;
     std::wstring manifest = dir + L"\\model.json";
+    if (GetFileAttributesW(manifest.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        // A stale registry ModelFolder (e.g. after a model folder was replaced) names
+        // nothing on disk; fall back to the first valid model instead of failing.
+        auto models = EnumModels();
+        if (models.empty()) return false;
+        folder = models[0].folder;
+        dir = ExeDir() + L"\\models\\" + folder;
+        manifest = dir + L"\\model.json";
+    }
 
     std::string enc = ManifestField(manifest, "encoder");
     std::string dec = ManifestField(manifest, "decoder");
@@ -1777,70 +2160,36 @@ static bool CreateRecognizer()
         return false;
     }
 
-    std::string encPath = WideToUtf8(dir + L"\\" + Utf8ToWide(enc));
-    std::string decPath = WideToUtf8(dir + L"\\" + Utf8ToWide(dec));
-    std::string joiPath = WideToUtf8(dir + L"\\" + Utf8ToWide(joi));
-    std::string tokPath = WideToUtf8(dir + L"\\" + Utf8ToWide(tok));
-
-    SherpaOnnxOnlineRecognizerConfig cfg{};
-    cfg.feat_config.sample_rate = 16000;
-    cfg.feat_config.feature_dim = 80;
-    cfg.model_config.transducer.encoder = encPath.c_str();
-    cfg.model_config.transducer.decoder = decPath.c_str();
-    cfg.model_config.transducer.joiner = joiPath.c_str();
-    cfg.model_config.tokens = tokPath.c_str();
-    // sherpa-onnx applies num_threads to each of the encoder, decoder and joiner sessions, so
-    // the process ends up with 3x this many inference threads. Default to half the P-cores and
-    // let the user override; a machine that saturates here freezes the desktop.
-    {
-        // One pinned P-core thread decodes this model in ~0.4 s per second of audio: 2.5x
-        // faster than speech arrives, which is enough margin for live dictation. More threads
-        // are faster (4 reach ~0.15 s/s) but spin-wait and burn CPU for no user-visible gain.
-        // Set the Threads DWORD only if typing ever trails the voice. (The freeze that once
-        // came with high thread counts was ORT threads spinning on E-cores; PinToPcores()
-        // above removes that failure mode, not the thread count itself.)
-        // Clamped: the value comes from the registry, so it can be any DWORD - a mistyped
-        // switch must degrade, not hand a negative thread count to the engine.
-        DWORD t = RegGetDword(L"Threads", 0);
-        if (t > 64) t = 64;
-        cfg.model_config.num_threads = t ? (int)t : 1;
-    }
-    cfg.model_config.provider = "cpu";
-    cfg.model_config.debug = 0;
-    cfg.model_config.model_type = "transducer";
-    cfg.decoding_method = "greedy_search";
-    cfg.max_active_paths = 4;
-    cfg.enable_endpoint = 1;
-    // Overridable so a recorded session can be swept offline without rebuilding.
-    cfg.rule1_min_trailing_silence = RegGetDword(L"Rule1Ms", 2500) / 1000.0f;
-    cfg.rule2_min_trailing_silence = RegGetDword(L"Rule2Ms", 2500) / 1000.0f;
-    cfg.rule3_min_utterance_length = RegGetDword(L"Rule3Ms", 15000) / 1000.0f;
+    // One pinned P-core thread decodes this model in ~0.4 s per second of audio: 2.5x
+    // faster than speech arrives, which is enough margin for live dictation. More
+    // threads are faster but spin-wait and burn CPU for no user-visible gain.
+    // Set the Threads DWORD only if typing ever trails the voice.
+    // Clamped: the value comes from the registry, so it can be any DWORD - a mistyped
+    // switch must degrade, not hand a negative thread count to the engine.
+    DWORD t = RegGetDword(L"Threads", 0);
+    if (t > 64) t = 64;
+    int threads = t ? (int)t : 1;
 
     ULONGLONG t0 = GetTickCount64();
-    g_engine.rec = SherpaOnnxCreateOnlineRecognizer(&cfg);
-    if (!g_engine.rec) {
-        Log(L"ERROR", L"recogniser creation failed");
+    NemotronEngine* engine = new NemotronEngine();
+    if (!engine->Load(dir, enc, dec, joi, tok, threads)) {
+        Log(L"ERROR", L"engine creation failed");
+        delete engine;
         return false;
     }
-    g_engine.stream = SherpaOnnxCreateOnlineStream(g_engine.rec);
+    g_engine.engine = engine;
     g_typed.clear();
     g_uttStarted = false;
-    // (raw output - no middleware state to reset here)
-    if (!g_engine.stream) {
-        Log(L"ERROR", L"stream creation failed");
-        return false;
-    }
     wchar_t b[128];
     swprintf_s(b, L"engine ready in %llu ms (threads=%d)",
-               (unsigned long long)(GetTickCount64() - t0), cfg.model_config.num_threads);
+               (unsigned long long)(GetTickCount64() - t0), threads);
     Log(L"INFO", b);
     return true;
 }
 
-static void DestroyRecognizer()
+static void DestroyEngine()
 {
-    if (g_engine.stream) { SherpaOnnxDestroyOnlineStream(g_engine.stream); g_engine.stream = nullptr; }
-    if (g_engine.rec)    { SherpaOnnxDestroyOnlineRecognizer(g_engine.rec); g_engine.rec = nullptr; }
+    if (g_engine.engine) { delete g_engine.engine; g_engine.engine = nullptr; }
 }
 
 static DWORD WINAPI EngineThread(LPVOID);
@@ -1848,19 +2197,9 @@ static DWORD WINAPI EngineThread(LPVOID);
 static DWORD WINAPI EngineThread(LPVOID)
 {
     ComMtaScope com;
-    if (!CreateRecognizer()) {
+    if (!CreateEngine()) {
         PostMessageW(g.hwnd, WM_APP_ENGINE_FAIL, 0, 0);
         return 0;
-    }
-    if (!g_engine.stream) {
-        g_engine.stream = SherpaOnnxCreateOnlineStream(g_engine.rec);
-    g_typed.clear();
-    g_uttStarted = false;
-    // (raw output - no middleware state to reset here)
-        if (!g_engine.stream) {
-            PostMessageW(g.hwnd, WM_APP_ENGINE_FAIL, 0, 0);
-            return 0;
-        }
     }
     PostMessageW(g.hwnd, WM_APP_ENGINE_READY, 0, 0);
 
@@ -1886,33 +2225,18 @@ static DWORD WINAPI EngineThread(LPVOID)
             if (g_engine.drain && g_engine.q.empty()) {
                 // User stopped; everything captured so far is now decoded. Release the
                 // middleware after the drained words so the punctuation lands in order.
-                // And wrap up. A finished-flag alone decodes nothing - the transducer
-                // is never "ready" once samples run dry - so hand it half a second of silence:
-                // the endpointer fires, the lookahead completes, and the last words come out of
-                // the normal path. Then declare the input finished for good, flush once more,
-                // and deliver everything through the still-open drain. The stream is then
-                // retired: each session starts on a clean decoder, so a previous session's
-                // trailing marks or a long day's drift can never leak into the next sentence.
+                // And wrap up. Feed half a second of silence and flush the partial chunk:
+                // the tail of the last utterance completes and the last words come out
+                // through the normal path. The engine is then reset: each session starts
+                // on a clean decoder, so a previous session's trailing marks or a long
+                // day's drift can never leak into the next sentence.
                 {
                     std::vector<float> sil(8000, 0.0f);   // 500 ms at 16 kHz
-                    SherpaOnnxOnlineStreamAcceptWaveform(g_engine.stream, 16000, sil.data(), (int)sil.size());
-                    while (SherpaOnnxIsOnlineStreamReady(g_engine.rec, g_engine.stream))
-                        SherpaOnnxDecodeOnlineStream(g_engine.rec, g_engine.stream);
+                    g_engine.engine->Feed(sil.data(), sil.size());
+                    g_engine.engine->Flush();
                     DeliverStreamDelta();
                 }
-                SherpaOnnxOnlineStreamInputFinished(g_engine.stream);
-                while (SherpaOnnxIsOnlineStreamReady(g_engine.rec, g_engine.stream))
-                    SherpaOnnxDecodeOnlineStream(g_engine.rec, g_engine.stream);
-                DeliverStreamDelta();
-                SherpaOnnxDestroyOnlineStream(g_engine.stream);
-                g_engine.stream = SherpaOnnxCreateOnlineStream(g_engine.rec);
-                if (!g_engine.stream) {
-                    // Without a stream every later call would hand the C API a null pointer.
-                    // Stop the engine loudly instead; the next turn-on restarts it.
-                    Log(L"ERROR", L"engine: stream re-creation failed after the drain; engine stopped");
-                    PostMessageW(g.hwnd, WM_APP_ENGINE_FAIL, 0, 0);
-                    return 0;
-                }
+                g_engine.engine->Reset();
                 g_typed.clear();
                 g_engine.cutTyped = 0;
                 g_engine.drain = false;
@@ -1929,14 +2253,8 @@ static DWORD WINAPI EngineThread(LPVOID)
                 lk.lock();
                 // The decoder consumed some of a backlog that never finished arriving;
                 // it is not a safe foundation for the next sentence either. Clean slate.
-                if (g_engine.stream) {
-                    SherpaOnnxDestroyOnlineStream(g_engine.stream);
-                    g_engine.stream = SherpaOnnxCreateOnlineStream(g_engine.rec);
-                    if (!g_engine.stream) {
-                        Log(L"ERROR", L"engine: stream re-creation failed after the drain deadline; engine stopped");
-                        PostMessageW(g.hwnd, WM_APP_ENGINE_FAIL, 0, 0);
-                        return 0;
-                    }
+                if (g_engine.engine) {
+                    g_engine.engine->Reset();
                     g_typed.clear();
                     g_engine.cutTyped = 0;
                 }
@@ -1970,13 +2288,10 @@ static DWORD WINAPI EngineThread(LPVOID)
                 }
                 RecorderWrite(pcm.data(), (UINT32)n);
             }
-            SherpaOnnxOnlineStreamAcceptWaveform(g_engine.stream, 16000, buf.data() + pos, (int)n);
+            g_engine.engine->Feed(buf.data() + pos, n);
             pos += n;
             g_engine.samplesSinceCut += n;
             seg.Feed(buf.data() + at, n);
-
-            while (SherpaOnnxIsOnlineStreamReady(g_engine.rec, g_engine.stream))
-                SherpaOnnxDecodeOnlineStream(g_engine.rec, g_engine.stream);
 
             DeliverStreamDelta();
             if (g_activePolishMode.load(std::memory_order_relaxed) == kPolishStream &&
@@ -2092,19 +2407,14 @@ static DWORD WINAPI EngineThread(LPVOID)
     Log(L"INFO", L"log segments: " + std::to_wstring(cutByBoundary) +
                  L" by silence, " + std::to_wstring(cutByLong) + L" by length; stream resets: 0");
 
-    if (g_engine.stream) {
-        SherpaOnnxDestroyOnlineStream(g_engine.stream);
-        g_engine.stream = nullptr;
-    }
     return 0;
 }
 
 static void UnloadEngine()
 {
     StopEngine();
-    if (g_engine.rec) {
-        SherpaOnnxDestroyOnlineRecognizer(g_engine.rec);
-        g_engine.rec = nullptr;
+    if (g_engine.engine) {
+        DestroyEngine();
         Log(L"INFO", L"engine unloaded");
     }
 }
@@ -2205,8 +2515,8 @@ static void RunSelfTest(const std::wstring& wav)
         Log(L"ERROR", L"selftest: expected 16 kHz mono 16-bit WAV");
         return;
     }
-    if (!CreateRecognizer()) {
-        Log(L"ERROR", L"selftest: recogniser failed");
+    if (!CreateEngine()) {
+        Log(L"ERROR", L"selftest: engine failed");
         return;
     }
     Log(L"INFO", L"selftest: " + std::to_wstring(samples.size() / 16000) + L" s of audio");
@@ -2223,42 +2533,27 @@ static void RunSelfTest(const std::wstring& wav)
         if (chunk > 16000) chunk = 16000;      // registry value is arbitrary: cap at 1 s
         size_t n = (std::min)(chunk, samples.size() - pos);
         size_t at = pos;
-        SherpaOnnxOnlineStreamAcceptWaveform(g_engine.stream, 16000, samples.data() + pos, (int)n);
+        g_engine.engine->Feed(samples.data() + pos, n);
         pos += n;
         seg.Feed(samples.data() + at, n);
         fedSince += (long)n;
-        while (SherpaOnnxIsOnlineStreamReady(g_engine.rec, g_engine.stream))
-            SherpaOnnxDecodeOnlineStream(g_engine.rec, g_engine.stream);
 
         const wchar_t* why = L"";
         bool cut = seg.Decide(fedSince, why);
         if (cut) {
-            const SherpaOnnxOnlineRecognizerResult* r =
-                SherpaOnnxGetOnlineStreamResult(g_engine.rec, g_engine.stream);
-            if (r) {
-                std::string t = r->text ? r->text : "";
-                SherpaOnnxDestroyOnlineRecognizerResult(r);
-                if (t.size() > cutTyped) {          // continuous stream: log the new part only
-                    Log(L"INFO", L"selftest segment [" + std::wstring(why) + L"]: " +
-                        Utf8ToWide(t.substr(cutTyped)));
-                    cutTyped = t.size();
-                }
+            if (g_engine.engine->text.size() > cutTyped) {   // continuous engine: new part only
+                Log(L"INFO", L"selftest segment [" + std::wstring(why) + L"]: " +
+                    Utf8ToWide(g_engine.engine->text.substr(cutTyped)));
+                cutTyped = g_engine.engine->text.size();
             }
             seg.Restart();
             fedSince = 0;
         }
     }
-    SherpaOnnxOnlineStreamInputFinished(g_engine.stream);
-    while (SherpaOnnxIsOnlineStreamReady(g_engine.rec, g_engine.stream))
-        SherpaOnnxDecodeOnlineStream(g_engine.rec, g_engine.stream);
-    const SherpaOnnxOnlineRecognizerResult* r =
-        SherpaOnnxGetOnlineStreamResult(g_engine.rec, g_engine.stream);
-    if (r) {
-        std::string tailText = r->text ? r->text : "";
-        SherpaOnnxDestroyOnlineRecognizerResult(r);
-        if (!tailText.empty()) Log(L"INFO", L"selftest final: " + Utf8ToWide(tailText));
-    }
-    DestroyRecognizer();
+    g_engine.engine->Flush();
+    if (!g_engine.engine->text.empty())
+        Log(L"INFO", L"selftest final: " + Utf8ToWide(g_engine.engine->text));
+    DestroyEngine();
     Log(L"INFO", L"selftest: done");
 }
 
@@ -2678,8 +2973,7 @@ static std::wstring AboutText()
         if (s) { int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0); w.resize(n ? n - 1 : 0);
                  MultiByteToWideChar(CP_UTF8, 0, s, -1, w.data(), n); }
         return w; };
-    const std::wstring sherpaVer = widen(SherpaOnnxGetVersionStr());
-    const std::wstring ortVer    = widen(SherpaOnnxGetOnnxruntimeVersionStr());
+    const std::wstring ortVer = widen(OrtGetApiBase()->GetVersionString());
     wchar_t buf[1600];
     swprintf_s(buf,
         L"%s %s (%s)\r\n\r\n"
@@ -2689,12 +2983,12 @@ static std::wstring AboutText()
         L"Log file:\r\n%s\r\n\r\n"
         L"Speech model:       NVIDIA Nemotron \u2014 NVIDIA Open Model License\r\n"
         L"Punctuation model:  Horizon Labs \u2014 Apache License 2.0 (included)\r\n"
-        L"Speech engine:      sherpa-onnx %s \u2014 Apache License 2.0\r\n"
+        L"Speech engine:      Nemotron streaming transducer, direct ONNX Runtime\r\n"
         L"Inference runtime:  ONNX Runtime %s \u2014 MIT License (statically linked)\r\n\r\n"
         L"Full licence texts in LICENSE.txt and NOTICE.txt beside the executable.",
         kAppName, kAppVersion, TIRO_GIT_HASH,
         LogPath().c_str(),
-        sherpaVer.c_str(), ortVer.c_str());
+        ortVer.c_str());
     return buf;
 }
 

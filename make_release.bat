@@ -28,7 +28,7 @@ if "%VER%"=="" (
 set GITCMD=git
 if exist "C:\Program Files\Git\cmd\git.exe" set GITCMD="C:\Program Files\Git\cmd\git.exe"
 
-set MODEL=bin\Release\models\nemotron-0.6b-en
+set MODEL=bin\Release\models\nemotron-speech-streaming-en-0.6b
 set PUNCT=bin\Release\models\punctuation
 set REQ=bin\Release
 set STAGE=build\release
@@ -158,22 +158,22 @@ if errorlevel 1 exit /b 1
 
 rem --- 5. stage and zip -----------------------------------------------------
 if exist "%STAGE%" rmdir /s /q "%STAGE%"
-mkdir "%ROOT%\models\nemotron-0.6b-en" 2>nul
+mkdir "%ROOT%\models\nemotron-speech-streaming-en-0.6b" 2>nul
 mkdir "%ROOT%\models\punctuation" 2>nul
 copy /y "%REQ%\Tiro.exe"     "%ROOT%\" >nul
 copy /y "%REQ%\README.txt"   "%ROOT%\" >nul
 copy /y "%REQ%\LICENSE.txt"  "%ROOT%\" >nul
 copy /y "%REQ%\NOTICE.txt"   "%ROOT%\" >nul
 copy /y "%REQ%\SECURITY.md"  "%ROOT%\" >nul
-xcopy /E /I /Y /Q "%MODEL%" "%ROOT%\models\nemotron-0.6b-en" >nul
-copy /y "dist\licenses\nemotron\LICENSE.txt" "%ROOT%\models\nemotron-0.6b-en\" >nul
-copy /y "dist\licenses\nemotron\NOTICE.txt"  "%ROOT%\models\nemotron-0.6b-en\" >nul
-copy /y "dist\models.sha256" "%ROOT%\models\nemotron-0.6b-en\SHA256SUMS.txt" >nul
+xcopy /E /I /Y /Q "%MODEL%" "%ROOT%\models\nemotron-speech-streaming-en-0.6b" >nul
+copy /y "dist\licenses\nemotron\LICENSE.txt" "%ROOT%\models\nemotron-speech-streaming-en-0.6b\" >nul
+copy /y "dist\licenses\nemotron\NOTICE.txt"  "%ROOT%\models\nemotron-speech-streaming-en-0.6b\" >nul
+copy /y "dist\models.sha256" "%ROOT%\models\nemotron-speech-streaming-en-0.6b\SHA256SUMS.txt" >nul
 xcopy /E /I /Y /Q "%PUNCT%" "%ROOT%\models\punctuation" >nul
 copy /y "dist\punctuation.sha256" "%ROOT%\models\punctuation\SHA256SUMS.txt" >nul
 
 if exist "%OUT%" del "%OUT%"
-echo zipping: about 940 MB, this takes a couple of minutes ...
+echo zipping: this takes a couple of minutes ...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
   "try { [IO.Compression.ZipFile]::CreateFromDirectory('%CD%\%STAGE%', '%CD%\%OUT%', [IO.Compression.CompressionLevel]::Optimal, $false) } catch { Write-Host ('zip error: ' + $_.Exception.Message); exit 1 }"
@@ -186,9 +186,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "try {" ^
   "  $names = $z.Entries | ForEach-Object { $_.FullName.Replace('\', '/') };" ^
   "  $need = @('Tiro/Tiro.exe','Tiro/README.txt','Tiro/LICENSE.txt','Tiro/NOTICE.txt','Tiro/SECURITY.md'," ^
-  "            'Tiro/models/nemotron-0.6b-en/model.json','Tiro/models/nemotron-0.6b-en/encoder.int8.onnx'," ^
-  "            'Tiro/models/nemotron-0.6b-en/SHA256SUMS.txt'," ^
-  "            'Tiro/models/nemotron-0.6b-en/LICENSE.txt','Tiro/models/nemotron-0.6b-en/NOTICE.txt'," ^
+  "            'Tiro/models/nemotron-speech-streaming-en-0.6b/model.json','Tiro/models/nemotron-speech-streaming-en-0.6b/encoder.onnx'," ^
+  "            'Tiro/models/nemotron-speech-streaming-en-0.6b/encoder.onnx.data','Tiro/models/nemotron-speech-streaming-en-0.6b/decoder.onnx'," ^
+  "            'Tiro/models/nemotron-speech-streaming-en-0.6b/joint.onnx','Tiro/models/nemotron-speech-streaming-en-0.6b/vocab.txt'," ^
+  "            'Tiro/models/nemotron-speech-streaming-en-0.6b/SHA256SUMS.txt'," ^
+  "            'Tiro/models/nemotron-speech-streaming-en-0.6b/LICENSE.txt','Tiro/models/nemotron-speech-streaming-en-0.6b/NOTICE.txt'," ^
   "            'Tiro/models/punctuation/config.json','Tiro/models/punctuation/tokenizer.json'," ^
   "            'Tiro/models/punctuation/model_quantized.onnx','Tiro/models/punctuation/SHA256SUMS.txt'," ^
   "            'Tiro/models/punctuation/LICENSE','Tiro/models/punctuation/NOTICE');" ^

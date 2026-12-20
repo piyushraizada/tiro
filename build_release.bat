@@ -116,10 +116,10 @@ if exist "bin\Release\models" (
     )
 )
 
-if not exist "bin\Release\models\nemotron-0.6b-en\model.json" (
+if not exist "bin\Release\models\nemotron-speech-streaming-en-0.6b\model.json" (
     echo.
-    echo warning: models\nemotron-0.6b-en is missing, so Tiro will start but
-    echo          cannot dictate. See BUILD.md, "Get the speech model".
+    echo warning: models\nemotron-speech-streaming-en-0.6b is missing, so Tiro
+    echo          will start but cannot dictate. See BUILD.md, "Get the speech model".
 )
 
 if not exist "bin\Release\models\punctuation\model_quantized.onnx" (

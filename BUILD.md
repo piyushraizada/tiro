@@ -62,64 +62,64 @@ own settings.
 
 ## Step 3 - Get the speech model
 
-The model is 464 MB and is not in the repository (model weights do not belong
-in Git).
+The model is about 700 MB and is not in the repository (model weights do not
+belong in Git). Tiro runs the NVIDIA Nemotron Speech Streaming 0.6B transducer
+directly through the ONNX Runtime C API, so it needs the int4 ONNX export
+(`encoder.onnx` + `encoder.onnx.data`, `decoder.onnx` + `decoder.onnx.data`,
+`joint.onnx` + `joint.onnx.data`) and its `vocab.txt`. The export Tiro ships
+is the Microsoft ONNX Runtime GenAI build
+`nemotron-speech-streaming-en-0.6b-generic-cpu:3`.
 
-1. On the same releases page, open the **asr-models** release
-   (<https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models>).
-2. Download
-   **`sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25.tar.bz2`**
-   (about 464 MB).
-3. Extract it into `models\` and rename the folder to `nemotron-0.6b-en`:
+1. Copy the export into `models\nemotron-speech-streaming-en-0.6b\`. The
+   easiest source on a development machine is the GitHub Copilot CLI model
+   cache:
 
-```bat
-mkdir models
-tar -xjf "%USERPROFILE%\Downloads\sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25.tar.bz2" -C models
-ren models\sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25 nemotron-0.6b-en
-```
+   ```bat
+   mkdir models\nemotron-speech-streaming-en-0.6b
+   copy "%USERPROFILE%\.github-copilot-cli\cache\models\Microsoft\nemotron-speech-streaming-en-0.6b-generic-cpu-3\v3\encoder.onnx" models\nemotron-speech-streaming-en-0.6b\
+   copy "%USERPROFILE%\.github-copilot-cli\cache\models\Microsoft\nemotron-speech-streaming-en-0.6b-generic-cpu-3\v3\encoder.onnx.data" models\nemotron-speech-streaming-en-0.6b\
+   copy "%USERPROFILE%\.github-copilot-cli\cache\models\Microsoft\nemotron-speech-streaming-en-0.6b-generic-cpu-3\v3\decoder.onnx" models\nemotron-speech-streaming-en-0.6b\
+   copy "%USERPROFILE%\.github-copilot-cli\cache\models\Microsoft\nemotron-speech-streaming-en-0.6b-generic-cpu-3\v3\decoder.onnx.data" models\nemotron-speech-streaming-en-0.6b\
+   copy "%USERPROFILE%\.github-copilot-cli\cache\models\Microsoft\nemotron-speech-streaming-en-0.6b-generic-cpu-3\v3\joint.onnx" models\nemotron-speech-streaming-en-0.6b\
+   copy "%USERPROFILE%\.github-copilot-cli\cache\models\Microsoft\nemotron-speech-streaming-en-0.6b-generic-cpu-3\v3\joint.onnx.data" models\nemotron-speech-streaming-en-0.6b\
+   copy "%USERPROFILE%\.github-copilot-cli\cache\models\Microsoft\nemotron-speech-streaming-en-0.6b-generic-cpu-3\v3\vocab.txt" models\nemotron-speech-streaming-en-0.6b\
+   ```
 
-4. The tarball carries the weights and `tokens.txt` but **not** `model.json` -
-   that file is Tiro's own manifest. Create
-   `models\nemotron-0.6b-en\model.json` with exactly this content:
+   Any other byte-identical copy of the same export works; the weights are
+   pinned by `dist\models.sha256` (see Step 5).
+2. Create `models\nemotron-speech-streaming-en-0.6b\model.json` - Tiro's own
+   manifest - with exactly this content:
 
 ```json
 {
-  "name": "Nemotron 0.6B (English, 560 ms)",
-  "family": "transducer",
-  "files": {
-    "encoder": "encoder.int8.onnx",
-    "decoder": "decoder.int8.onnx",
-    "joiner": "joiner.int8.onnx",
-    "tokens": "tokens.txt"
-  },
-  "sample_rate": 16000,
-  "language": "en",
-  "chunk_ms": 560,
-  "license": "NVIDIA Open Model License",
-  "notice": "Licensed by NVIDIA Corporation under the NVIDIA Open Model License",
-  "source": "https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b"
+  "name": "Nemotron Speech Streaming 0.6B (English)",
+  "encoder": "encoder.onnx",
+  "decoder": "decoder.onnx",
+  "joiner": "joint.onnx",
+  "tokens": "vocab.txt"
 }
 ```
 
-The folder must end up with five files:
+The folder must end up with eight files:
 
 ```bat
-dir models\nemotron-0.6b-en
+dir models\nemotron-speech-streaming-en-0.6b
 ```
 
 ```
-decoder.int8.onnx      encoder.int8.onnx      joiner.int8.onnx
-model.json             tokens.txt
+decoder.onnx      decoder.onnx.data      encoder.onnx
+encoder.onnx.data joint.onnx             joint.onnx.data
+model.json        vocab.txt
 ```
 
 The folder name itself is free - Tiro lists every `models\<folder>` that
 contains a valid `model.json` - but the rest of these instructions assume
-`nemotron-0.6b-en`, and the build warns when it is absent.
+`nemotron-speech-streaming-en-0.6b`, and the build warns when it is absent.
 
 Keep the model in the repository's `models\` folder. Tiro reads
 `<exe folder>\models`, and the build creates `bin\Release\models` as a
-directory junction to the repository's `models\` - so there is one 922 MB copy
-on disk, not two, and `bin\Release\Tiro.exe` finds it. If you later copy
+directory junction to the repository's `models\` - so there is one copy on
+disk, not two, and `bin\Release\Tiro.exe` finds it. If you later copy
 `bin\Release` somewhere else, the copy follows the junction and carries the
 weights with it.
 
@@ -212,7 +212,7 @@ layer.
    must show `Tiro.exe` (about 19 MB), `README.txt`, `LICENSE.txt`,
    `NOTICE.txt`, `SECURITY.md` and `models`. That `models` entry is a junction
    (`dir /AL bin\Release` marks it `<JUNCTION>`), so
-   `bin\Release\models\nemotron-0.6b-en\model.json` must resolve.
+   `bin\Release\models\nemotron-speech-streaming-en-0.6b\model.json` must resolve.
 
 3. **The binary runs and reports its identity.** Double-click
    `bin\Release\Tiro.exe`. An eye icon appears in the notification area: a pale
@@ -339,14 +339,14 @@ as large as the upstream .tar.bz2. The build unpacks that tarball into
 | `error: vcvars64.bat was not found` | No Visual Studio C++ toolset | Install **Desktop development with C++**, or run the build from *x64 Native Tools Command Prompt for VS* |
 | `MSB8020: The build tools for v145 cannot be found` | Older Visual Studio | Retarget the project (step 2) or pass `/p:PlatformToolset=v143` |
 | `MSB8036: The Windows SDK version 10.0.26100.0 was not found` | SDK mismatch | Install that SDK, or set `WindowsTargetPlatformVersion` to one you have |
-| `C1083: cannot open include file: 'sherpa-onnx-c-api.h'` or `'onnxruntime_c_api.h'` | The clone is incomplete - both headers ship with the repository | Check out the full tree, or restore `third_party\include` from Git |
+| `C1083: cannot open include file: 'onnxruntime_c_api.h'` | The clone is incomplete - the header ships with the repository | Check out the full tree, or restore `third_party\include` from Git |
 | `LNK1104: cannot open file '...\bin\Release\Tiro.exe'` | Tiro is running and holds the exe | Exit Tiro from the tray, then build |
 | `error: ...\tar.exe was not found` | Windows older than 10 1803, which shipped `tar.exe` | Build on Windows 10 1803+; the build always calls `%SystemRoot%\System32\tar.exe` by full path, so an MSYS/Cygwin tar on PATH is never used |
 | `error: could not unpack the speech-engine libraries (tar exit N)` | The tarball is damaged, or an antivirus blocked extraction | Re-check out the tarball (`git checkout -- third_party`), then rebuild |
 | `LNK2019: unresolved external symbol` | The unpacked libraries are missing or incomplete | Restore `third_party\sherpa-onnx-v2.0.3-win-x64-static-MT-Release-no-tts-lib.tar.xz` (it ships with the repo), delete any partial `...-lib` folder, rebuild |
 | `warning: could not create the bin\Release\models link` | Filesystem or policy refused the junction | Copy the repository's `models` folder to `bin\Release\models` by hand (633 MB) |
 | `stamp: unknown` | Git not found, or not a git checkout | Cosmetic only; install Git and rebuild for a real hash |
-| App starts, tray stays on the pale loading arc, "Transcription engine failed to load" | Model missing or malformed | Check `models\nemotron-0.6b-en` has all five files and a valid `model.json` |
+| App starts, tray stays on the pale loading arc, "Transcription engine failed to load" | Model missing or malformed | Check `models\nemotron-speech-streaming-en-0.6b` has all eight files and a valid `model.json` |
 | Tray menu lists `(no models found)` | Same as above | Same as above |
 | `--selftest` says "expected 16 kHz mono 16-bit WAV" | Wrong audio format | Any 16 kHz mono 16-bit PCM WAV; the fixture in `test\fixtures\` is one |
 

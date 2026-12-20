@@ -6,8 +6,11 @@ This product includes the NVIDIA Nemotron speech recognition model.
 Licensed by NVIDIA Corporation under the NVIDIA Open Model License
 
   Model:       nvidia/nemotron-speech-streaming-en-0.6b
-  ONNX export: sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8
-  Supplied as int8 ONNX encoder, decoder and joiner, 560 ms streaming chunks.
+  ONNX export: Microsoft ONNX Runtime GenAI build
+               (nemotron-speech-streaming-en-0.6b-generic-cpu:3)
+  Supplied as int4 ONNX encoder, decoder and joiner with external .onnx.data
+  weights, 560 ms streaming chunks. The export itself is MIT-licensed
+  (Microsoft Corporation).
 
 The full text of the NVIDIA Open Model License is in LICENSE.txt. NVIDIA does
 not endorse this application, and no NVIDIA trademark is used except to
@@ -17,15 +20,11 @@ describe the origin of the model.
 THIRD-PARTY COMPONENTS
 --------------------------------------------------------------------------
 
-sherpa-onnx  v2.0.3  (https://github.com/k2-fsa/sherpa-onnx)
-  Copyright (c) k2-fsa contributors
-  Apache License, Version 2.0 - see LICENSE.txt
-
-ONNX Runtime 1.28.2  (https://github.com/microsoft/onnxruntime)
+ONNX Runtime  (https://github.com/microsoft/onnxruntime)
   Copyright (c) Microsoft Corporation
   MIT License - see LICENSE.txt
-  Linked statically as shipped by the sherpa-onnx win-x64 static package
-  (compiled against the 1.20.1 C API header).
+  Linked statically (onnxruntime.lib only, from the sherpa-onnx win-x64
+  static package, compiled against the 1.20.x C API header).
 
 Punctuation model: Horizon-Labs/punctuation-restoration-small
   (https://huggingface.co/Horizon-Labs/punctuation-restoration-small)

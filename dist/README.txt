@@ -20,8 +20,8 @@ administrator rights.
 Keep the models folder next to Tiro.exe. That is where Tiro looks for its two
 models; without the speech model it says so and refuses to start dictating.
 Both are included in this download - the speech model in
-models\nemotron-0.6b-en and the punctuation model in models\punctuation - so
-there is nothing else to fetch before you start.
+models\nemotron-speech-streaming-en-0.6b and the punctuation model in
+models\punctuation - so there is nothing else to fetch before you start.
 
 Because the file is not code-signed, Windows SmartScreen may warn you the first
 time. Choose "More info" then "Run anyway".
@@ -46,9 +46,10 @@ Right-click the icon     opens the menu:
   Select Microphone        choose which mic Tiro listens to.
   Select Model             choose which speech model Tiro uses. The new
                            choice takes effect the next time you start
-                           dictating (not mid-session). Only sherpa-onnx
-                           streaming transducer models load - Nemotron
-                           ships today; other formats will not work.
+                           dictating (not mid-session). Only the Nemotron
+                           Speech Streaming transducer format loads - the
+                           int4 ONNX export ships today; other formats
+                           will not work.
   Configure Hotkey         set the keyboard shortcut that starts and
                            stops dictation (the same action as
                            left-clicking the icon).
@@ -109,14 +110,14 @@ themselves.
 MODELS
 ----------------------------------------------------------------------------
 models\ holds one folder per speech model, each with a model.json and its
-files. The default is models\nemotron-0.6b-en. The second-pass punctuation
-model described above lives in models\punctuation - leave that folder in place
-unless you mean to give up the Auto-Correct modes.
+files. The default is models\nemotron-speech-streaming-en-0.6b. The
+second-pass punctuation model described above lives in models\punctuation -
+leave that folder in place unless you mean to give up the Auto-Correct modes.
 
 To add a model, copy its folder into models\, then right-click the tray icon
 and pick it under "Select Model"; the new model is loaded the next time you
-start dictating. The executable never changes. Note that
-only sherpa-onnx streaming transducer models are supported - Nemotron ships
+start dictating. The executable never changes. Note that only the Nemotron
+Speech Streaming transducer format is supported - the int4 ONNX export ships
 today, and other model formats will not load.
 
 Models are third-party work with their own licences - see NOTICE.txt.
@@ -240,7 +241,7 @@ Model License: "Licensed by NVIDIA Corporation under the NVIDIA Open Model
 License". The punctuation model is Horizon-Labs punctuation-restoration-small
 (Apache 2.0), a fine-tune of the MIT-licensed mmBERT-base, and it travels in
 models\punctuation with its own LICENSE and NOTICE beside the weights. The
-recognition engine is sherpa-onnx (Apache 2.0) running on ONNX Runtime (MIT).
+recognition runs directly on ONNX Runtime (MIT).
 Full licence texts are in LICENSE.txt; attribution is in NOTICE.txt. Keep
 LICENSE.txt, NOTICE.txt and the models folders together with Tiro.exe - the
 licences
