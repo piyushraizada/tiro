@@ -27,6 +27,10 @@ if "%VER%"=="" (
 
 set GITCMD=git
 if exist "C:\Program Files\Git\cmd\git.exe" set GITCMD="C:\Program Files\Git\cmd\git.exe"
+rem PowerShell 7 preferred: some Windows PowerShell 5.1 installs lack Get-FileHash,
+rem which the hash gates below need.
+set PS=powershell
+where pwsh >nul 2>&1 && set PS=pwsh
 
 set MODEL=bin\Release\models\nemotron-speech-streaming-en-0.6b
 set PUNCT=bin\Release\models\punctuation
@@ -53,7 +57,7 @@ rem changelog says a third and whose own verification one-liners quote a fourth
 rem is a support problem nobody can reproduce. The check lives in tools\ so it
 rem can also be run on its own while preparing a release; it refuses before the
 rem tag exists, so a bad tree is never tagged.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\check_version_sync.ps1" -Version "%VER%"
+%PS% -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\check_version_sync.ps1" -Version "%VER%"
 if errorlevel 1 exit /b 1
 
 rem --- 2. tag ----------------------------------------------------------------
@@ -90,7 +94,7 @@ if not exist "%MODEL%\model.json" (
     echo error: %MODEL%\model.json is missing - the package would ship no model.
     exit /b 1
 )
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+%PS% -NoProfile -ExecutionPolicy Bypass -Command ^
   "$m = Get-Content -Raw '%MODEL%\model.json' | ConvertFrom-Json;" ^
   "foreach ($k in 'encoder','decoder','joiner','tokens') {" ^
   "  $p = Join-Path '%MODEL%' $m.files.$k;" ^
@@ -107,7 +111,7 @@ if not exist "dist\models.sha256" (
     echo error: dist\models.sha256 is missing - the model has no pinned hashes.
     exit /b 1
 )
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+%PS% -NoProfile -ExecutionPolicy Bypass -Command ^
   "$bad = 0; $n = 0;" ^
   "foreach ($line in Get-Content '%CD%\dist\models.sha256') {" ^
   "  $line = $line.Trim(); if (-not $line) { continue };" ^
@@ -142,7 +146,7 @@ if not exist "dist\punctuation.sha256" (
     echo error: dist\punctuation.sha256 is missing - the punctuation model has no pinned hashes.
     exit /b 1
 )
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+%PS% -NoProfile -ExecutionPolicy Bypass -Command ^
   "$bad = 0; $n = 0;" ^
   "foreach ($line in Get-Content '%CD%\\dist\\punctuation.sha256') {" ^
   "  $line = $line.Trim(); if (-not $line) { continue };" ^
@@ -174,13 +178,13 @@ copy /y "dist\punctuation.sha256" "%ROOT%\models\punctuation\SHA256SUMS.txt" >nu
 
 if exist "%OUT%" del "%OUT%"
 echo zipping: this takes a couple of minutes ...
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+%PS% -NoProfile -ExecutionPolicy Bypass -Command ^
   "Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
   "try { [IO.Compression.ZipFile]::CreateFromDirectory('%CD%\%STAGE%', '%CD%\%OUT%', [IO.Compression.CompressionLevel]::Optimal, $false) } catch { Write-Host ('zip error: ' + $_.Exception.Message); exit 1 }"
 if errorlevel 1 ( echo error: zip creation failed & exit /b 1 )
 
 rem --- 6. verify the finished artifact --------------------------------------
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+%PS% -NoProfile -ExecutionPolicy Bypass -Command ^
   "Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
   "$out = '%CD%\%OUT%'; $z = [IO.Compression.ZipFile]::OpenRead($out);" ^
   "try {" ^
@@ -204,7 +208,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
 if errorlevel 1 ( echo error: artifact verification failed - zip deleted & del "%OUT%" & exit /b 1 )
 
 rem --- 7. checksum ----------------------------------------------------------
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+%PS% -NoProfile -ExecutionPolicy Bypass -Command ^
   "$h = (Get-FileHash ('%CD%\%OUT%') -Algorithm SHA256).Hash.ToLower();" ^
   "Set-Content -Path ('%CD%\%OUT%.sha256') -Value ($h + '  Tiro-%VER%-win64.zip') -Encoding ascii -NoNewline;" ^
   "Write-Host ('sha256:  ' + $h)"
